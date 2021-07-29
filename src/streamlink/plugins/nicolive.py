@@ -7,16 +7,14 @@ from urllib.parse import unquote_plus, urlparse
 
 import websocket
 
-from streamlink.plugin import Plugin, PluginArgument, PluginArguments
+from streamlink import logger
+from streamlink.plugin import Plugin, PluginArgument, PluginArguments, pluginmatcher
 from streamlink.plugin.api import useragents
 from streamlink.stream import HLSStream
 from streamlink.utils.times import hours_minutes_seconds
 from streamlink.utils.url import update_qsd
 
 _log = logging.getLogger(__name__)
-
-_url_re = re.compile(
-    r"^https?://(?P<domain>live[0-9]*\.nicovideo\.jp)/watch/lv[0-9]*")
 
 _login_url = "https://account.nicovideo.jp/login/redirector"
 
@@ -26,6 +24,9 @@ _login_url_params = {
     "next_url": "/"}
 
 
+@pluginmatcher(re.compile(
+    r"https?://(?P<domain>live\d*\.nicovideo\.jp)/watch/lv\d*"
+))
 class NicoLive(Plugin):
     arguments = PluginArguments(
         PluginArgument(
@@ -73,10 +74,6 @@ class NicoLive(Plugin):
     _ws = None
 
     frontend_id = None
-
-    @classmethod
-    def can_handle_url(cls, url):
-        return _url_re.match(url) is not None
 
     def _get_streams(self):
         if self.options.get("purge_credentials"):
@@ -176,15 +173,27 @@ class NicoLive(Plugin):
                 proxy_options.get('http_proxy_port') or 80))
 
         _log.debug("Connecting: {0}".format(url))
+        if logger.root.level <= logger.TRACE:
+            websocket.enableTrace(True, _log)
+
+        def on_error(wssapp, error):
+            return self.api_on_error(wssapp, error)
+
+        def on_message(wssapp, message):
+            return self.handle_api_message(message)
+
+        def on_open(wssapp):
+            return self.api_on_open()
+
         self._ws = websocket.WebSocketApp(
             url,
             header=["User-Agent: {0}".format(useragents.CHROME)],
-            on_open=self.api_on_open,
-            on_message=self.handle_api_message,
-            on_error=self.api_on_error)
+            on_open=on_open,
+            on_message=on_message,
+            on_error=on_error)
         self.ws_worker_thread = threading.Thread(
             target=self._ws.run_forever,
-            args=proxy_options)
+            kwargs=proxy_options)
         self.ws_worker_thread.daemon = True
         self.ws_worker_thread.start()
 
