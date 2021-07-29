@@ -89,36 +89,19 @@ version=${STREAMLINK_PYTHON_VERSION}
 format=bundled
 
 [Include]
-; dep tree
-;   streamlink+streamlink_cli
-;       - pkg-resources (indirect)
-;           - pyparsing
-;           - packaging
-;           - six
-;       - iso639
-;       - iso3166
-;       - pycryptodome
-;       - requests
-;           - certifi
-;           - idna
-;           - urllib3
-;           - socks / sockshandler
-;       - websocket-client
-;       - isodate
 packages=pkg_resources
-         six
          iso639
-         iso3166
-         requests
-         urllib3
-         idna
-         chardet
-         certifi
-         websocket
-         socks
-         sockshandler
-         isodate
-pypi_wheels=pycryptodome==3.9.9
+pypi_wheels=certifi==2021.5.30
+            chardet==4.0.0
+            idna==2.10
+            iso3166==1.0.1
+            isodate==0.6.0
+            pycryptodome==3.10.1
+            PySocks==1.7.1
+            requests==2.25.1
+            six==1.16.0
+            urllib3==1.26.6
+            websocket-client==1.1.0
 
 files=${ROOT}/win32/THIRD-PARTY.txt > \$INSTDIR
       ${ROOT}/build/lib/streamlink > \$INSTDIR\pkgs
@@ -169,7 +152,7 @@ cat > "${build_dir}/installer_tmpl.nsi" <<EOF
 
     Function EditConfig
         SetShellVarContext current
-        Exec '"\$WINDIR\notepad.exe" "\$APPDATA\streamlink\streamlinkrc"'
+        Exec '"\$WINDIR\notepad.exe" "\$APPDATA\streamlink\config"'
         SetShellVarContext all
     FunctionEnd
 
@@ -202,7 +185,7 @@ SubSection /e "Bundled tools" bundled
         SetOutPath "\$INSTDIR\rtmpdump"
         File /r "${files_dir}\rtmpdump\*.*"
         SetShellVarContext current
-        \${ConfigWrite} "\$APPDATA\streamlink\streamlinkrc" "rtmpdump=" "\$INSTDIR\rtmpdump\rtmpdump.exe" \$R0
+        \${ConfigWrite} "\$APPDATA\streamlink\config" "rtmpdump=" "\$INSTDIR\rtmpdump\rtmpdump.exe" \$R0
         SetShellVarContext all
         SetOutPath -
     SectionEnd
@@ -211,7 +194,7 @@ SubSection /e "Bundled tools" bundled
         SetOutPath "\$INSTDIR\ffmpeg"
         File /r "${files_dir}\ffmpeg\*.*"
         SetShellVarContext current
-        \${ConfigWrite} "\$APPDATA\streamlink\streamlinkrc" "ffmpeg-ffmpeg=" "\$INSTDIR\ffmpeg\ffmpeg.exe" \$R0
+        \${ConfigWrite} "\$APPDATA\streamlink\config" "ffmpeg-ffmpeg=" "\$INSTDIR\ffmpeg\ffmpeg.exe" \$R0
         SetShellVarContext all
         SetOutPath -
     SectionEnd
@@ -224,7 +207,7 @@ SubSectionEnd
     SetShellVarContext current # install the config file for the current user
     SetOverwrite off # config file we don't want to overwrite
     SetOutPath \$APPDATA\streamlink
-    File /r "${files_dir}\streamlinkrc"
+    File /r "${files_dir}\config"
     SetOverwrite ifnewer
     SetOutPath -
     SetShellVarContext all
@@ -281,9 +264,9 @@ StrCmp \$0 \${ffmpeg} "" +2
 [% endblock %]
 EOF
 
-# copy the streamlinkrc file to the build dir, we cannot use the Include.files property in the config file
+# copy the config file to the build dir, we cannot use the Include.files property in the config file
 # because those files will always overwrite, and for a config file we do not want to overwrite
-cp "${ROOT}/win32/streamlinkrc" "${files_dir}/streamlinkrc"
+cp "${ROOT}/win32/config" "${files_dir}/config"
 
 # make sure the license has a file extension
 cp "${ROOT}/LICENSE" "${files_dir}/LICENSE.txt"
