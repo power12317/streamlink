@@ -166,16 +166,11 @@ class HLSStreamWriter(SegmentedStreamWriter):
     def should_filter_sequence(self, sequence: Sequence) -> bool:
         return self.ignore_names and self.ignore_names.search(sequence.segment.uri) is not None
 
-<<<<<<< HEAD
     def should_include_sequence(self,sequence):
         return not self.include_names or (self.include_names and self.include_names.search(sequence.segment.uri)) is not None
 
     def write(self, sequence, *args, **kwargs):
         if self.should_include_sequence(sequence) and not self.should_filter_sequence(sequence) :
-=======
-    def write(self, sequence: Sequence, *args, **kwargs):
-        if not self.should_filter_sequence(sequence):
->>>>>>> d240704d1237fb5878960480c3f8951e0c5023b9
             try:
                 return self._write(sequence, *args, **kwargs)
             finally:
