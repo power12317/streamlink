@@ -1,38 +1,30 @@
+"""
+$description Turkish web conferencing platform.
+$url web.tv
+$type live
+"""
+
 import base64
 import binascii
 import logging
 import re
 
-from Crypto.Cipher import AES
-
 from streamlink.plugin import Plugin, pluginmatcher
 from streamlink.plugin.api import validate
-from streamlink.stream import HLSStream
-from streamlink.utils import parse_json, update_scheme
-from streamlink.utils.crypto import unpad_pkcs5
+from streamlink.stream.hls import HLSStream
+from streamlink.utils.crypto import AES, unpad_pkcs5
+from streamlink.utils.parse import parse_json
+from streamlink.utils.url import update_scheme
+
 
 log = logging.getLogger(__name__)
 
 
 @pluginmatcher(re.compile(
-    r"https?://(\w+)\.web\.tv/?"
+    r"https?://(\w+)\.web\.tv/?",
 ))
 class WebTV(Plugin):
     _sources_re = re.compile(r'"sources": (\[.*?\]),', re.DOTALL)
-    _sources_schema = validate.Schema([
-        {
-            "src": validate.any(
-                validate.contains("m3u8"),
-                validate.all(
-                    validate.text,
-                    validate.transform(lambda x: WebTV.decrypt_stream_url(x)),
-                    validate.contains("m3u8")
-                )
-            ),
-            "type": validate.text,
-            "label": validate.text
-        }
-    ])
 
     @staticmethod
     def decrypt_stream_url(encoded_url):
@@ -55,23 +47,38 @@ class WebTV(Plugin):
         headers["Referer"] = self.url
 
         sources = self._sources_re.findall(res.text)
-        if len(sources):
-            sdata = parse_json(sources[0], schema=self._sources_schema)
-            for source in sdata:
-                log.debug(f"Found stream of type: {source['type']}")
-                if source["type"] == "application/vnd.apple.mpegurl":
-                    url = update_scheme(self.url, source["src"])
+        if not len(sources):
+            return
 
-                    try:
-                        # try to parse the stream as a variant playlist
-                        variant = HLSStream.parse_variant_playlist(self.session, url, headers=headers)
-                        if variant:
-                            yield from variant.items()
-                        else:
-                            # and if that fails, try it as a plain HLS stream
-                            yield 'live', HLSStream(self.session, url, headers=headers)
-                    except OSError:
-                        log.warning("Could not open the stream, perhaps the channel is offline")
+        sdata = parse_json(sources[0], schema=validate.Schema([
+            {
+                "src": validate.any(
+                    validate.contains("m3u8"),
+                    validate.all(
+                        str,
+                        validate.transform(self.decrypt_stream_url),
+                        validate.contains("m3u8"),
+                    ),
+                ),
+                "type": str,
+                "label": str,
+            },
+        ]))
+        for source in sdata:
+            log.debug(f"Found stream of type: {source['type']}")
+            if source["type"] == "application/vnd.apple.mpegurl":
+                url = update_scheme("https://", source["src"], force=False)
+
+                try:
+                    # try to parse the stream as a variant playlist
+                    variant = HLSStream.parse_variant_playlist(self.session, url, headers=headers)
+                    if variant:
+                        yield from variant.items()
+                    else:
+                        # and if that fails, try it as a plain HLS stream
+                        yield "live", HLSStream(self.session, url, headers=headers)
+                except OSError:
+                    log.warning("Could not open the stream, perhaps the channel is offline")
 
 
 __plugin__ = WebTV

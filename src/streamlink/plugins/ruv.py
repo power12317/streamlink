@@ -1,9 +1,15 @@
-"""Plugin for RUV, the Icelandic national television."""
+"""
+$description Live TV channels and video on-demand service from RUV, an Icelandic public, state-owned broadcaster.
+$url ruv.is
+$type live, vod
+$region Iceland
+"""
 
 import re
 
 from streamlink.plugin import Plugin, pluginmatcher
-from streamlink.stream import HLSStream
+from streamlink.stream.hls import HLSStream
+
 
 # URL to the RUV LIVE API
 RUV_LIVE_API = """http://www.ruv.is/sites/all/themes/at_ruv/scripts/\
@@ -38,8 +44,8 @@ _multi_re = re.compile(r"""(?P<base_url>http://[0-9a-zA-Z\-\.]*/
     /?
 """, re.VERBOSE))
 class Ruv(Plugin):
-    def __init__(self, url):
-        super().__init__(url)
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
 
         self.live = self.matches[0] is not None
         if self.live:
@@ -97,7 +103,7 @@ class Ruv(Plugin):
 
                 yield key, HLSStream(
                     self.session,
-                    base_url + token
+                    base_url + token,
                 )
 
         else:

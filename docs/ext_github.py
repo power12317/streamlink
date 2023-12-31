@@ -9,6 +9,7 @@ import re
 from docutils import nodes
 from docutils.transforms import Transform
 
+
 GITHUB_ISSUE_URL = "https://github.com/{0}/issues/{1}"
 GITHUB_USER_URL = "https://github.com/{1}"
 
@@ -29,7 +30,7 @@ class GithubReferences(Transform):
 
         for node in self.document.traverse(nodes.Text):
             parent = node.parent
-            if isinstance(parent, (nodes.literal, nodes.FixedTextElement)):
+            if isinstance(parent, (nodes.reference, nodes.literal, nodes.FixedTextElement)):
                 continue
 
             text = str(node)
@@ -45,7 +46,7 @@ class GithubReferences(Transform):
                 link = nodes.reference(
                     match.group(0),
                     match.group(0),
-                    refuri=ref
+                    refuri=ref,
                 )
                 new_nodes.append(link)
 
@@ -62,5 +63,5 @@ class GithubReferences(Transform):
 def setup(app):
     app.add_config_value("github_project", None, "env")
     app.add_config_value("github_issue_pattern", r"#(\d+)", "env")
-    app.add_config_value("github_mention_pattern", r"@(\w+)", "env")
+    app.add_config_value("github_mention_pattern", r"@([\w-]+)", "env")
     app.add_transform(GithubReferences)

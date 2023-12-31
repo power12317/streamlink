@@ -1,16 +1,22 @@
-import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING, BinaryIO
 
 
-is_darwin = sys.platform == "darwin"
-is_win32 = os.name == "nt"
-
-stdout = sys.stdout.buffer
+stdout: BinaryIO = sys.stdout.buffer
 
 
-class DeprecatedPath(type(Path())):
+if TYPE_CHECKING:  # pragma: no cover
+    _BasePath = Path
+else:
+    _BasePath = type(Path())
+
+
+class DeprecatedPath(_BasePath):
     pass
 
 
-__all__ = ["is_darwin", "is_win32", "stdout", "DeprecatedPath"]
+__all__ = [
+    "stdout",
+    "DeprecatedPath",
+]

@@ -1,17 +1,22 @@
+"""
+$description Global live broadcasting and live broadcast archiving social platform.
+$url twitcasting.tv
+$type live
+$metadata id
+"""
+
 import hashlib
 import logging
 import re
-from threading import Event, Thread
-from urllib.parse import unquote_plus, urlparse
+import sys
+from time import time
 
-import websocket
-
-from streamlink import logger
 from streamlink.buffers import RingBuffer
-from streamlink.plugin import Plugin, PluginArgument, PluginArguments, PluginError, pluginmatcher
-from streamlink.plugin.api import useragents, validate
-from streamlink.stream.stream import Stream
-from streamlink.stream.stream import StreamIO
+from streamlink.plugin import Plugin, pluginargument, pluginmatcher
+from streamlink.plugin.api import validate
+from streamlink.plugin.api.websocket import WebsocketClient
+from streamlink.stream.hls import HLSStream
+from streamlink.stream.stream import Stream, StreamIO
 from streamlink.utils.url import update_qsd
 
 
@@ -19,187 +24,164 @@ log = logging.getLogger(__name__)
 
 
 @pluginmatcher(re.compile(
-    r"https?://twitcasting\.tv/(?P<channel>[^/]+)"
+    r"https?://twitcasting\.tv/(?P<channel>[^/]+)",
 ))
+@pluginargument(
+    "password",
+    sensitive=True,
+    metavar="PASSWORD",
+    help="Password for private Twitcasting streams.",
+)
 class TwitCasting(Plugin):
-    arguments = PluginArguments(
-        PluginArgument(
-            "password",
-            sensitive=True,
-            metavar="PASSWORD",
-            help="Password for private Twitcasting streams."
+    _URL_API_STREAMSERVER = "https://twitcasting.tv/streamserver.php"
+    _URL_STREAM_HLS = "https://{host}/{channel}/metastream.m3u8"
+    _URL_STREAM_WEBSOCKET = "wss://{host}/ws.app/stream/{id}/fmp4/bd/1/1500?mode={mode}"
+
+    _STREAM_HOST_DEFAULT = "twitcasting.tv"
+
+    _WEBSOCKET_MODES = {
+        "main": "source",
+        "mobilesource": "mobilesource",
+        "base": None,
+    }
+
+    # prefer websocket streams over HLS streams due to latency reasons
+    _WEIGHTS = {
+        "main": sys.maxsize,
+        "mobilesource": sys.maxsize - 1,
+        "base": sys.maxsize - 2,
+    }
+
+    @classmethod
+    def stream_weight(cls, stream):
+        return (cls._WEIGHTS[stream], "none") if stream in cls._WEIGHTS else super().stream_weight(stream)
+
+    def _api_query_streamserver(self):
+        return self.session.http.get(
+            self._URL_API_STREAMSERVER,
+            params={
+                "target": self.match["channel"],
+                "mode": "client",
+            },
+            schema=validate.Schema(
+                validate.parse_json(),
+                {
+                    validate.optional("movie"): {
+                        "id": int,
+                        "live": bool,
+                    },
+                    # ignore llfmp4 websocket streams, as those seem to cause video/audio desync
+                    validate.optional("fmp4"): {
+                        "proto": str,
+                        "host": str,
+                        "source": bool,
+                        "mobilesource": bool,
+                    },
+                    # ignore the "dvr" HLS URL, as it results in a 403 response
+                    validate.optional("hls"): {
+                        "host": str,
+                        "proto": str,
+                        "source": bool,
+                    },
+                },
+                validate.union_get("movie", "fmp4", "hls"),
+            ),
         )
-    )
-    _STREAM_INFO_URL = "https://twitcasting.tv/streamserver.php?target={channel}&mode=client"
-    _STREAM_REAL_URL = "{proto}://{host}/ws.app/stream/{movie_id}/fmp4/bd/1/1500?mode={mode}"
 
-    _STREAM_INFO_SCHEMA = validate.Schema({
-        "movie": {
-            "id": int,
-            "live": bool
-        },
-        "fmp4": {
-            "host": validate.text,
-            "proto": validate.text,
-            "source": bool,
-            "mobilesource": bool
-        }
-    })
+    def _get_streams_hls(self, data):
+        host = data.get("host") or self._STREAM_HOST_DEFAULT
+        url = self._URL_STREAM_HLS.format(host=host, channel=self.match["channel"])
+        params = {"__n": int(time() * 1000)}
 
-    def __init__(self, url):
-        super().__init__(url)
-        self.channel = self.match.group("channel")
-        self.session.http.headers.update({'User-Agent': useragents.CHROME})
+        streams = [params]
+        if data.get("source"):
+            streams.append({"mode": "source", **params})
+
+        for params in streams:
+            yield from HLSStream.parse_variant_playlist(self.session, url, params=params).items()
+
+    def _get_streams_websocket(self, data):
+        host = data.get("host") or self._STREAM_HOST_DEFAULT
+        password = self.options.get("password")
+
+        for mode, prop in self._WEBSOCKET_MODES.items():
+            if prop is not None and not data.get(prop):
+                continue
+
+            url = self._URL_STREAM_WEBSOCKET.format(host=host, id=self.id, mode=mode)
+            if password is not None:
+                password_hash = hashlib.md5(password.encode()).hexdigest()
+                url = update_qsd(url, {"word": password_hash})
+
+            yield mode, TwitCastingStream(self.session, url)
 
     def _get_streams(self):
-        stream_info = self._get_stream_info()
-        log.debug("Live stream info: {}".format(stream_info))
-
-        if not stream_info["movie"]["live"]:
-            raise PluginError("The live stream is offline")
-
-        # Keys are already validated by schema above
-        proto = stream_info["fmp4"]["proto"]
-        host = stream_info["fmp4"]["host"]
-        movie_id = stream_info["movie"]["id"]
-
-        if stream_info["fmp4"]["source"]:
-            mode = "main"  # High quality
-        elif stream_info["fmp4"]["mobilesource"]:
-            mode = "mobilesource"  # Medium quality
-        else:
-            mode = "base"  # Low quality
-
-        if (proto == '') or (host == '') or (not movie_id):
-            raise PluginError("No stream available for user {}".format(self.channel))
-
-        real_stream_url = self._STREAM_REAL_URL.format(proto=proto, host=host, movie_id=movie_id, mode=mode)
-
-        password = self.options.get("password")
-        if password is not None:
-            password_hash = hashlib.md5(password.encode()).hexdigest()
-            real_stream_url = update_qsd(real_stream_url, {"word": password_hash})
-
-        log.debug("Real stream url: {}".format(real_stream_url))
-
-        return {mode: TwitCastingStream(session=self.session, url=real_stream_url)}
-
-    def _get_stream_info(self):
-        url = self._STREAM_INFO_URL.format(channel=self.channel)
-        res = self.session.http.get(url)
-        return self.session.http.json(res, schema=self._STREAM_INFO_SCHEMA)
-
-
-class TwitCastingWsClient(Thread):
-    """
-    Recieve stream data from TwitCasting server via WebSocket.
-    """
-    def __init__(self, url, buffer, proxy=""):
-        Thread.__init__(self)
-        self.stopped = Event()
-        self.url = url
-        self.buffer = buffer
-        self.proxy = proxy
-        self.ws = None
-
-    @staticmethod
-    def parse_proxy_url(purl):
-        """
-        Credit: streamlink/plugins/ustreamtv.py:UHSClient:parse_proxy_url()
-        """
-        proxy_options = {}
-        if purl:
-            p = urlparse(purl)
-            proxy_options['proxy_type'] = p.scheme
-            proxy_options['http_proxy_host'] = p.hostname
-            if p.port:
-                proxy_options['http_proxy_port'] = p.port
-            if p.username:
-                proxy_options['http_proxy_auth'] = (unquote_plus(p.username), unquote_plus(p.password or ""))
-        return proxy_options
-
-    def stop(self):
-        if not self.stopped.wait(0):
-            log.debug("Stopping WebSocket client...")
-            self.stopped.set()
-            self.ws.close()
-
-    def run(self):
-        if self.stopped.wait(0):
+        movie, websocket, hls = self._api_query_streamserver()
+        if not movie or not movie.get("id") or not movie.get("live"):
+            log.error(f"No live stream available for user {self.match['channel']}")
+            return
+        if not websocket and not hls:
+            log.error("Unsupported stream type")
             return
 
-        def on_message(ws, data):
-            if not self.stopped.wait(0):
-                try:
-                    self.buffer.write(data)
-                except Exception as err:
-                    log.error(err)
-                    self.stop()
+        self.id = movie.get("id")
 
-        def on_error(ws, error):
-            log.error(error)
+        if websocket:
+            yield from self._get_streams_websocket(websocket)
+        if hls:
+            yield from self._get_streams_hls(hls)
 
-        def on_close(ws):
-            log.debug("Disconnected from WebSocket server")
 
-        # Parse proxy string for websocket-client
-        proxy_options = self.parse_proxy_url(self.proxy)
-        if proxy_options.get('http_proxy_host'):
-            log.debug("Connecting to {0} via proxy ({1}://{2}:{3})".format(
-                self.url,
-                proxy_options.get('proxy_type') or "http",
-                proxy_options.get('http_proxy_host'),
-                proxy_options.get('http_proxy_port') or 80
-            ))
-        else:
-            log.debug("Connecting to {0} without proxy".format(self.url))
+class TwitCastingWsClient(WebsocketClient):
+    def __init__(self, buffer: RingBuffer, *args, **kwargs):
+        self.buffer = buffer
+        super().__init__(*args, **kwargs)
 
-        # Connect to WebSocket server
-        self.ws = websocket.WebSocketApp(
-            self.url,
-            header=["User-Agent: {0}".format(useragents.CHROME)],
-            on_message=on_message,
-            on_error=on_error,
-            on_close=on_close
-        )
-        self.ws.run_forever(origin="https://twitcasting.tv/", **proxy_options)
+    def on_close(self, *args, **kwargs):
+        super().on_close(*args, **kwargs)
+        self.buffer.close()
+
+    def on_data(self, wsapp, data, data_type, cont):
+        if data_type == self.OPCODE_TEXT:
+            return
+
+        try:
+            self.buffer.write(data)
+        except Exception as err:
+            log.error(err)
+            self.close()
 
 
 class TwitCastingReader(StreamIO):
-    def __init__(self, stream, timeout=None, **kwargs):
-        StreamIO.__init__(self)
-        self.stream = stream
+    def __init__(self, stream: "TwitCastingStream", timeout=None):
+        super().__init__()
         self.session = stream.session
-        self.timeout = timeout if timeout else self.session.options.get("stream-timeout")
-        self.buffer = None
+        self.stream = stream
+        self.timeout = timeout or self.session.options.get("stream-timeout")
 
-        if logger.root.level <= logger.DEBUG:
-            websocket.enableTrace(True, log)
-
-    def open(self):
-        # Prepare buffer
         buffer_size = self.session.get_option("ringbuffer-size")
         self.buffer = RingBuffer(buffer_size)
 
-        log.debug("Starting WebSocket client")
-        self.client = TwitCastingWsClient(
-            self.stream.url,
-            buffer=self.buffer,
-            proxy=self.session.get_option("http-proxy")
+        self.wsclient = TwitCastingWsClient(
+            self.buffer,
+            stream.session,
+            stream.url,
+            origin="https://twitcasting.tv/",
         )
-        self.client.setDaemon(True)
-        self.client.start()
+
+    def open(self):
+        self.wsclient.start()
 
     def close(self):
-        self.client.stop()
+        self.wsclient.close()
         self.buffer.close()
 
     def read(self, size):
-        if not self.buffer:
-            return b""
-
-        return self.buffer.read(size, block=(not self.client.stopped.wait(0)),
-                                timeout=self.timeout)
+        return self.buffer.read(
+            size,
+            block=self.wsclient.is_alive(),
+            timeout=self.timeout,
+        )
 
 
 class TwitCastingStream(Stream):
@@ -207,8 +189,8 @@ class TwitCastingStream(Stream):
         super().__init__(session)
         self.url = url
 
-    def __repr__(self):
-        return "<TwitCastingStream({0!r})>".format(self.url)
+    def to_url(self):
+        return self.url
 
     def open(self):
         reader = TwitCastingReader(self)

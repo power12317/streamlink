@@ -13,15 +13,19 @@ to the stream data.
 
 This project was forked from Livestreamer, which is no longer maintained.
 
-Latest release (|version|)
+:octicon:`tag` Latest release (|version|)
     https://github.com/streamlink/streamlink/releases/latest
-GitHub
+:octicon:`mark-github` GitHub
     https://github.com/streamlink/streamlink
-Issue tracker
+:octicon:`issue-opened` Issue tracker
     https://github.com/streamlink/streamlink/issues
-PyPI
+:octicon:`comment-discussion` Discussion forum
+    https://github.com/streamlink/streamlink/discussions
+:octicon:`comment-discussion` Gitter/Matrix channel
+    `streamlink/streamlink:gitter.im <https://matrix.to/#/#streamlink_streamlink:gitter.im>`_
+:octicon:`package` PyPI
     https://pypi.org/project/streamlink/
-Free software
+:octicon:`law` Free software
     Simplified BSD license
 
 Features
@@ -36,7 +40,7 @@ to be easily added. Most of the big streaming services are supported, such as:
 - `Dailymotion.com <https://www.dailymotion.com/live>`_
 
 ... and many more. A full list of plugins currently included can be found
-on the :ref:`Plugins <plugin_matrix:Plugins>` page.
+on the :ref:`Plugins <plugins:Plugins>` page.
 
 Quickstart
 ----------
@@ -64,6 +68,7 @@ Thank you
 
 - `Github <https://github.com/>`_, for hosting the git repo, docs, release assets and providing CI tools
 - `Netlify <https://netlify.com/>`_, for hosting docs preview builds
+- `Whatismybrowser <https://whatismybrowser.com>`_, for the access to their user-agents API in our CI workflows
 
 
 Table of contents
@@ -75,10 +80,10 @@ Table of contents
     Overview <self>
     install
     cli
-    plugin_matrix
+    plugins
     players
-    issues
     deprecations
+    migrations
     developing
     api_guide
     api

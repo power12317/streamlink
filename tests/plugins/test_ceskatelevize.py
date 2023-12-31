@@ -6,10 +6,17 @@ class TestPluginCanHandleUrlCeskatelevize(PluginCanHandleUrl):
     __plugin__ = Ceskatelevize
 
     should_match = [
-        'http://www.ceskatelevize.cz/ct1/zive/',
-        'http://www.ceskatelevize.cz/ct2/zive/',
-        'http://www.ceskatelevize.cz/ct24/',
-        'http://www.ceskatelevize.cz/sport/zive-vysilani/',
-        'http://decko.ceskatelevize.cz/zive/',
-        'http://www.ceskatelevize.cz/art/zive/',
+        "https://ceskatelevize.cz/zive/any",
+        "https://www.ceskatelevize.cz/zive/any",
+        "https://ct24.ceskatelevize.cz/",
+        "https://ct24.ceskatelevize.cz/any",
+        "https://decko.ceskatelevize.cz/",
+        "https://decko.ceskatelevize.cz/any",
+        "https://sport.ceskatelevize.cz/",
+        "https://sport.ceskatelevize.cz/any",
+    ]
+
+    should_not_match = [
+        "https://ceskatelevize.cz/",
+        "https://www.ceskatelevize.cz/zive/",
     ]

@@ -3,16 +3,17 @@ include CHANGELOG.md
 include README.md
 include LICENSE*
 include *requirements.txt
-include src/streamlink/_version.py
-include src/streamlink/plugins/.removed
-include versioneer.py
+include icon.svg
 
+recursive-include build_backend *
+recursive-include completions *
 recursive-include docs *
-recursive-include examples *
 recursive-include tests *
 
 prune docs/_build
 include docs/_build/man/*
+
+include script/build-shell-completions.sh
 
 prune */__pycache__
 global-exclude *.pyc *~ *.bak *.swp *.pyo

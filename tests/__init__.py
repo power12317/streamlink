@@ -1,25 +1,24 @@
-import os
-import warnings
+import signal
 
+import freezegun.config
 import pytest
 
-
-def catch_warnings(record=False, module=None):
-    def _catch_warnings_wrapper(f):
-        def _catch_warnings(*args, **kwargs):
-            with warnings.catch_warnings(record=True, module=module) as w:
-                if record:
-                    return f(*(args + (w,)), **kwargs)
-                else:
-                    return f(*args, **kwargs)
-
-        return _catch_warnings
-
-    return _catch_warnings_wrapper
+# import streamlink_cli as early as possible to execute its default signal overrides
+# noinspection PyUnresolvedReferences
+import streamlink_cli
 
 
-windows_only = pytest.mark.skipif(os.name != "nt", reason="test only applicable on Window")
-posix_only = pytest.mark.skipif(os.name != "posix", reason="test only applicable on a POSIX OS")
+# immediately restore default signal handlers for the test runner
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGTERM, signal.default_int_handler)
 
 
-__all__ = ['catch_warnings', 'windows_only', 'posix_only']
+# make freezegun ignore the following pytest modules, so it doesn't mess with pytest's --duration=N report
+# when freezing time in fixtures, even though ["_pytest.runner.", "_pytest.terminal."] is already included
+# in freezegun's default module ignore list (notice the trailing dots).
+freezegun.config.configure(extend_ignore_list=["_pytest.runner", "_pytest.terminal"])
+
+
+# make pytest rewrite assertions in dynamically parametrized plugin tests
+# https://docs.pytest.org/en/stable/how-to/writing_plugins.html#assertion-rewriting
+pytest.register_assert_rewrite("tests.plugins")
