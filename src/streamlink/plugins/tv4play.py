@@ -1,10 +1,21 @@
+"""
+$description Live TV channels and video on-demand service from TV4, a Swedish free-to-air broadcaster.
+$url tv4play.se
+$url fotbollskanalen.se
+$type live, vod
+$metadata title
+$region Sweden
+$notes Only non-premium streams are supported
+"""
+
 import logging
 import re
 from urllib.parse import urljoin
 
-from streamlink.plugin import Plugin, PluginError, pluginmatcher
+from streamlink.plugin import Plugin, pluginmatcher
 from streamlink.plugin.api import validate
-from streamlink.stream import HLSStream
+from streamlink.stream.hls import HLSStream
+
 
 log = logging.getLogger(__name__)
 
@@ -19,7 +30,6 @@ log = logging.getLogger(__name__)
     /(?P<video_id>\d+)
 """, re.VERBOSE))
 class TV4Play(Plugin):
-    title = None
     video_id = None
 
     api_url = "https://playback-api.b17g.net"
@@ -28,10 +38,10 @@ class TV4Play(Plugin):
     _meta_schema = validate.Schema(
         {
             "metadata": {
-                "title": validate.text
+                "title": str,
             },
-            "mediaUri": validate.text
-        }
+            "mediaUri": str,
+        },
     )
 
     @property
@@ -50,11 +60,12 @@ class TV4Play(Plugin):
         try:
             res = self.session.http.get(
                 self.api_assets.format(self.get_video_id),
-                params=params
+                params=params,
             )
         except Exception as e:
             if "404 Client Error" in str(e):
-                raise PluginError("This Video is not available")
+                log.error("This Video is not available")
+                return
             raise e
         log.debug("Found metadata")
         metadata = self.session.http.json(res, schema=self._meta_schema)
@@ -73,7 +84,8 @@ class TV4Play(Plugin):
             res = self.session.http.get(urljoin(self.api_url, metadata["mediaUri"]))
         except Exception as e:
             if "401 Client Error" in str(e):
-                raise PluginError("This Video is not available in your country")
+                log.error("This Video is not available in your country")
+                return
             raise e
 
         log.debug("Found stream data")

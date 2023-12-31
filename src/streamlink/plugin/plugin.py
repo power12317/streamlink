@@ -3,15 +3,38 @@ import logging
 import operator
 import re
 import time
-from collections import OrderedDict
+from contextlib import suppress
 from functools import partial
-from typing import Any, Callable, ClassVar, Dict, List, Match, NamedTuple, Optional, Pattern, Sequence, Type
+from http.cookiejar import Cookie
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    ClassVar,
+    Dict,
+    List,
+    Match,
+    NamedTuple,
+    Optional,
+    Pattern,
+    Sequence,
+    Tuple,
+    Type,
+    TypeVar,
+    Union,
+)
 
 import requests.cookies
 
 from streamlink.cache import Cache
 from streamlink.exceptions import FatalPluginError, NoStreamsError, PluginError
-from streamlink.options import Arguments, Options
+from streamlink.options import Argument, Arguments, Options
+from streamlink.user_input import UserInputRequester
+
+
+if TYPE_CHECKING:  # pragma: no cover
+    from streamlink.session import Streamlink
+
 
 log = logging.getLogger(__name__)
 
@@ -22,7 +45,7 @@ BIT_RATE_WEIGHT_RATIO = 2.8
 
 ALT_WEIGHT_MOD = 0.01
 
-QUALITY_WEIGTHS_EXTRA = {
+QUALITY_WEIGHTS_EXTRA = {
     "other": {
         "live": 1080,
     },
@@ -51,9 +74,12 @@ NORMAL_PRIORITY = 20
 LOW_PRIORITY = 10
 NO_PRIORITY = 0
 
+_COOKIE_KEYS = \
+    "version", "name", "value", "port", "domain", "path", "secure", "expires", "discard", "comment", "comment_url", "rfc2109"
+
 
 def stream_weight(stream):
-    for group, weights in QUALITY_WEIGTHS_EXTRA.items():
+    for group, weights in QUALITY_WEIGHTS_EXTRA.items():
         if stream in weights:
             return weights[stream], group
 
@@ -96,9 +122,9 @@ def iterate_streams(streams):
     for name, stream in streams:
         if isinstance(stream, list):
             for sub_stream in stream:
-                yield (name, sub_stream)
+                yield name, sub_stream
         else:
-            yield (name, stream)
+            yield name, stream
 
 
 def stream_type_priority(stream_types, stream):
@@ -137,124 +163,156 @@ def stream_sorting_filter(expr, stream_weight):
 
 
 def parse_params(params: Optional[str] = None) -> Dict[str, Any]:
-    rval = {}
+    rval: Dict[str, Any] = {}
     if not params:
         return rval
 
     matches = re.findall(PARAMS_REGEX, params)
 
     for key, value in matches:
-        try:
+        with suppress(Exception):
             value = ast.literal_eval(value)
-        except Exception:
-            pass
-
         rval[key] = value
 
     return rval
 
 
-class UserInputRequester:
-    """
-    Base Class / Interface for requesting user input
-
-    eg. From the console
-    """
-    def ask(self, prompt):
-        """
-        Ask the user for a text input, the input is not sensitive
-        and can be echoed to the user
-
-        :param prompt: message to display when asking for the input
-        :return: the value the user input
-        """
-        raise NotImplementedError
-
-    def ask_password(self, prompt):
-        """
-        Ask the user for a text input, the input _is_ sensitive
-        and should be masked as the user gives the input
-
-        :param prompt: message to display when asking for the input
-        :return: the value the user input
-        """
-        raise NotImplementedError
-
-
 class Matcher(NamedTuple):
     pattern: Pattern
     priority: int
+    name: Optional[str] = None
+
+
+MType = TypeVar("MType")
+
+
+class _MCollection(List[MType]):
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._names: Dict[str, MType] = {}
+
+    def __getitem__(self, item):
+        return self._names[item] if isinstance(item, str) else super().__getitem__(item)
+
+
+class Matchers(_MCollection[Matcher]):
+    def register(self, matcher: Matcher) -> None:
+        super().insert(0, matcher)
+        if matcher.name:
+            if matcher.name in self._names:
+                raise ValueError(f"A matcher named '{matcher.name}' has already been registered")
+            self._names[matcher.name] = matcher
+
+
+class Matches(_MCollection[Optional[Match]]):
+    def update(self, matchers: Matchers, value: str) -> Tuple[Optional[Pattern], Optional[Match]]:
+        matches = [(matcher, matcher.pattern.match(value)) for matcher in matchers]
+
+        self.clear()
+        self.extend(match for matcher, match in matches)
+        self._names.clear()
+        self._names.update((matcher.name, match) for matcher, match in matches if matcher.name)
+
+        return next(((matcher.pattern, match) for matcher, match in matches if match is not None), (None, None))
 
 
 class Plugin:
-    """A plugin can retrieve stream information from the URL specified.
-
-    :param url: URL that the plugin will operate on
+    """
+    Plugin base class for retrieving streams and metadata from the URL specified.
     """
 
-    # the list of plugin matchers (URL pattern + priority)
-    # use the streamlink.plugin.pluginmatcher decorator for initializing this list
-    matchers: ClassVar[List[Matcher]] = None
-    # a tuple of `re.Match` results of all defined matchers
-    matches: Sequence[Optional[Match]]
-    # a reference to the compiled `re.Pattern` of the first matching matcher
-    matcher: Pattern
-    # a reference to the `re.Match` result of the first matching matcher
-    match: Match
+    matchers: ClassVar[Optional[Matchers]] = None
+    """
+    The list of plugin matchers (URL pattern + priority + optional name).
+    This list supports matcher lookups both by matcher index, as well as matcher name, if defined.
 
-    cache = None
-    logger = None
-    module = "unknown"
-    options = Options()
-    arguments = Arguments()
-    session = None
-    _url: str = None
-    _user_input_requester = None
+    Use the :func:`pluginmatcher` decorator to initialize plugin matchers.
+    """
 
-    @classmethod
-    def bind(cls, session, module, user_input_requester=None):
-        cls.cache = Cache(filename="plugin-cache.json",
-                          key_prefix=module)
-        cls.logger = logging.getLogger("streamlink.plugins." + module)
-        cls.module = module
-        cls.session = session
-        if user_input_requester is not None:
-            if isinstance(user_input_requester, UserInputRequester):
-                cls._user_input_requester = user_input_requester
-            else:
-                raise RuntimeError("user-input-requester must be an instance of UserInputRequester")
+    arguments: ClassVar[Optional[Arguments]] = None
+    """
+    The plugin's :class:`Arguments <streamlink.options.Arguments>` collection.
+
+    Use the :func:`pluginargument` decorator to initialize plugin arguments.
+    """
+
+    matches: Matches
+    """
+    A list of optional :class:`re.Match` results of all defined matchers.
+    This list supports match lookups both by the respective matcher index, as well as matcher name, if defined.
+    """
+
+    matcher: Optional[Pattern] = None
+    """A reference to the compiled :class:`re.Pattern` of the first matching matcher"""
+
+    match: Optional[Match] = None
+    """A reference to the :class:`re.Match` result of the first matching matcher"""
+
+    options: Options
+    """Plugin options, initialized with the user-set values of the plugin's arguments"""
+
+    cache: Cache
+    """Plugin cache object, used to store plugin-specific data other than HTTP session cookies"""
+
+    # plugin metadata attributes
+    id: Optional[str] = None
+    """Metadata 'id' attribute: unique stream ID, etc."""
+    title: Optional[str] = None
+    """Metadata 'title' attribute: the stream's short descriptive title"""
+    author: Optional[str] = None
+    """Metadata 'author' attribute: the channel or broadcaster name, etc."""
+    category: Optional[str] = None
+    """Metadata 'category' attribute: name of a game being played, a music genre, etc."""
+
+    _url: str = ""
+
+    def __init__(self, session: "Streamlink", url: str, options: Optional[Options] = None):
+        """
+        :param session: The Streamlink session instance
+        :param url: The input URL used for finding and resolving streams
+        :param options: An optional :class:`Options` instance
+        """
+
+        modulename = self.__class__.__module__
+        self.module = modulename.split(".")[-1]
+        self.logger = logging.getLogger(modulename)
+        self.options = Options() if options is None else options
+        self.cache = Cache(
+            filename="plugin-cache.json",
+            key_prefix=self.module,
+        )
+
+        self.session: "Streamlink" = session
+        self.matches = Matches()
+        self.url: str = url
+
+        self.load_cookies()
 
     @property
     def url(self) -> str:
+        """
+        The plugin's input URL.
+        Setting a new value will automatically update the :attr:`matches`, :attr:`matcher` and :attr:`match` data.
+        """
+
         return self._url
 
     @url.setter
     def url(self, value: str):
         self._url = value
 
-        matches = [(pattern, pattern.match(value)) for pattern, priority in self.matchers or []]
-        self.matches = tuple(m for p, m in matches)
-        self.matcher, self.match = next(((p, m) for p, m in matches if m is not None), (None, None))
+        if self.matchers:
+            self.matcher, self.match = self.matches.update(self.matchers, value)
 
-    def __init__(self, url: str) -> None:
-        self.url = url
+    def set_option(self, key, value):
+        self.options.set(key, value)
 
-        try:
-            self.load_cookies()
-        except RuntimeError:
-            pass  # unbound cannot load
-
-    @classmethod
-    def set_option(cls, key, value):
-        cls.options.set(key, value)
-
-    @classmethod
-    def get_option(cls, key):
-        return cls.options.get(key)
+    def get_option(self, key):
+        return self.options.get(key)
 
     @classmethod
     def get_argument(cls, key):
-        return cls.arguments.get(key)
+        return cls.arguments and cls.arguments.get(key)
 
     @classmethod
     def stream_weight(cls, stream):
@@ -262,9 +320,9 @@ class Plugin:
 
     @classmethod
     def default_stream_types(cls, streams):
-        stream_types = ["rtmp", "hls", "hds", "http"]
+        stream_types = ["hls", "http"]
 
-        for name, stream in iterate_streams(streams):
+        for _name, stream in iterate_streams(streams):
             stream_type = type(stream).shortname()
 
             if stream_type not in stream_types:
@@ -272,33 +330,16 @@ class Plugin:
 
         return stream_types
 
-    @classmethod
-    def broken(cls, issue=None):
-        def func(*args, **kwargs):
-            msg = (
-                "This plugin has been marked as broken. This is likely due to "
-                "changes to the service preventing a working implementation. "
-            )
-
-            if issue:
-                msg += "More info: https://github.com/streamlink/streamlink/issues/{0}".format(issue)
-
-            raise PluginError(msg)
-
-        def decorator(*args, **kwargs):
-            return func
-
-        return decorator
-
     def streams(self, stream_types=None, sorting_excludes=None):
-        """Attempts to extract available streams.
+        """
+        Attempts to extract available streams.
 
         Returns a :class:`dict` containing the streams, where the key is
-        the name of the stream, most commonly the quality and the value
-        is a :class:`Stream` object.
+        the name of the stream (most commonly the quality name), with the value
+        being a :class:`Stream <streamlink.stream.Stream>` instance.
 
         The result can contain the synonyms **best** and **worst** which
-        points to the streams which are likely to be of highest and
+        point to the streams which are likely to be of highest and
         lowest quality respectively.
 
         If multiple streams with the same name are found, the order of
@@ -306,24 +347,22 @@ class Plugin:
         gets to keep the name while the rest will be renamed to
         "<name>_<stream type>".
 
-        The synonyms can be fine tuned with the *sorting_excludes*
-        parameter. This can be either of these types:
+        The synonyms can be fine-tuned with the *sorting_excludes*
+        parameter, which can be one of these types:
 
             - A list of filter expressions in the format
-              *[operator]<value>*. For example the filter ">480p" will
+              ``[operator]<value>``. For example the filter ">480p" will
               exclude streams ranked higher than "480p" from the list
-              used in the synonyms ranking. Valid operators are >, >=, <
-              and <=. If no operator is specified then equality will be
-              tested.
+              used in the synonyms ranking. Valid operators are ``>``, ``>=``, ``<``
+              and ``<=``. If no operator is specified then equality will be tested.
 
-            - A function that is passed to filter() with a list of
+            - A function that is passed to :meth:`filter` with a list of
               stream names as input.
 
 
-        :param stream_types: A list of stream types to return.
-        :param sorting_excludes: Specify which streams to exclude from
-                                 the best/worst synonyms.
-
+        :param stream_types: A list of stream types to return
+        :param sorting_excludes: Specify which streams to exclude from the best/worst synonyms
+        :returns: A :class:`dict` of stream names and :class:`Stream <streamlink.stream.Stream>` instances
         """
 
         try:
@@ -337,7 +376,7 @@ class Plugin:
         except NoStreamsError:
             return {}
         except (OSError, ValueError) as err:
-            raise PluginError(err)
+            raise PluginError(err) from err
 
         if not ostreams:
             return {}
@@ -391,7 +430,7 @@ class Plugin:
 
         # Create the best/worst synonyms
         def stream_weight_only(s):
-            return (self.stream_weight(s)[0] or (len(streams) == 1 and 1))
+            return self.stream_weight(s)[0] or (len(streams) == 1 and 1)
 
         stream_names = filter(stream_weight_only, streams.keys())
         sorted_streams = sorted(stream_names, key=stream_weight_only)
@@ -404,7 +443,7 @@ class Plugin:
         elif callable(sorting_excludes):
             sorted_streams = list(filter(sorting_excludes, sorted_streams))
 
-        final_sorted_streams = OrderedDict()
+        final_sorted_streams = {}
 
         for stream_name in sorted(streams, key=stream_weight_only):
             final_sorted_streams[stream_name] = streams[stream_name]
@@ -423,64 +462,83 @@ class Plugin:
         return final_sorted_streams
 
     def _get_streams(self):
+        """
+        Implement the stream and metadata retrieval here.
+
+        Needs to return either a dict of :class:`Stream <streamlink.stream.Stream>` instances mapped by stream name,
+        or needs to act as a generator which yields tuples of stream names and :class:`Stream <streamlink.stream.Stream>`
+        instances.
+        """
+
         raise NotImplementedError
 
-    def get_title(self):
-        return None
+    def get_metadata(self) -> Dict[str, Optional[str]]:
+        return dict(
+            id=self.get_id(),
+            author=self.get_author(),
+            category=self.get_category(),
+            title=self.get_title(),
+        )
 
-    def get_author(self):
-        return None
+    def get_id(self) -> Optional[str]:
+        return None if self.id is None else str(self.id).strip()
 
-    def get_category(self):
-        return None
+    def get_title(self) -> Optional[str]:
+        return None if self.title is None else str(self.title).strip()
 
-    def save_cookies(self, cookie_filter=None, default_expires=60 * 60 * 24 * 7):
+    def get_author(self) -> Optional[str]:
+        return None if self.author is None else str(self.author).strip()
+
+    def get_category(self) -> Optional[str]:
+        return None if self.category is None else str(self.category).strip()
+
+    def save_cookies(
+        self,
+        cookie_filter: Optional[Callable[[Cookie], bool]] = None,
+        default_expires: int = 60 * 60 * 24 * 7,
+    ) -> List[str]:
         """
-        Store the cookies from ``http`` in the plugin cache until they expire. The cookies can be filtered
-        by supplying a filter method. eg. ``lambda c: "auth" in c.name``. If no expiry date is given in the
+        Store the cookies from :attr:`session.http` in the plugin cache until they expire. The cookies can be filtered
+        by supplying a filter method. e.g. ``lambda c: "auth" in c.name``. If no expiry date is given in the
         cookie then the ``default_expires`` value will be used.
 
         :param cookie_filter: a function to filter the cookies
-        :type cookie_filter: function
         :param default_expires: time (in seconds) until cookies with no expiry will expire
-        :type default_expires: int
         :return: list of the saved cookie names
         """
-        if not self.session or not self.cache:
-            raise RuntimeError("Cannot cache cookies in unbound plugin")
 
         cookie_filter = cookie_filter or (lambda c: True)
         saved = []
 
         for cookie in filter(cookie_filter, self.session.http.cookies):
             cookie_dict = {}
-            for attr in ("version", "name", "value", "port", "domain", "path", "secure", "expires", "discard",
-                         "comment", "comment_url", "rfc2109"):
-                cookie_dict[attr] = getattr(cookie, attr, None)
+            for key in _COOKIE_KEYS:
+                cookie_dict[key] = getattr(cookie, key, None)
             cookie_dict["rest"] = getattr(cookie, "rest", getattr(cookie, "_rest", None))
 
             expires = default_expires
-            if cookie_dict['expires']:
-                expires = int(cookie_dict['expires'] - time.time())
-            key = "__cookie:{0}:{1}:{2}:{3}".format(cookie.name,
-                                                    cookie.domain,
-                                                    cookie.port_specified and cookie.port or "80",
-                                                    cookie.path_specified and cookie.path or "*")
+            if cookie_dict["expires"]:
+                expires = int(cookie_dict["expires"] - time.time())
+            key = "__cookie:{0}:{1}:{2}:{3}".format(
+                cookie.name,
+                cookie.domain,
+                cookie.port_specified and cookie.port or "80",
+                cookie.path_specified and cookie.path or "*",
+            )
             self.cache.set(key, cookie_dict, expires)
             saved.append(cookie.name)
 
-        if saved:
-            self.logger.debug("Saved cookies: {0}".format(", ".join(saved)))
+        if saved:  # pragma: no branch
+            self.logger.debug(f"Saved cookies: {', '.join(saved)}")
+
         return saved
 
-    def load_cookies(self):
+    def load_cookies(self) -> List[str]:
         """
         Load any stored cookies for the plugin that have not expired.
 
         :return: list of the restored cookie names
         """
-        if not self.session or not self.cache:
-            raise RuntimeError("Cannot loaded cached cookies in unbound plugin")
 
         restored = []
 
@@ -490,21 +548,20 @@ class Plugin:
                 self.session.http.cookies.set_cookie(cookie)
                 restored.append(cookie.name)
 
-        if restored:
-            self.logger.debug("Restored cookies: {0}".format(", ".join(restored)))
+        if restored:  # pragma: no branch
+            self.logger.debug(f"Restored cookies: {', '.join(restored)}")
+
         return restored
 
-    def clear_cookies(self, cookie_filter=None):
+    def clear_cookies(self, cookie_filter: Optional[Callable] = None) -> List[str]:
         """
-        Removes all of the saved cookies for this Plugin. To filter the cookies that are deleted
-        specify the ``cookie_filter`` argument (see :func:`save_cookies`).
+        Removes all saved cookies for this plugin. To filter the cookies that are deleted
+        specify the ``cookie_filter`` argument (see :meth:`save_cookies`).
 
         :param cookie_filter: a function to filter the cookies
         :type cookie_filter: function
         :return: list of the removed cookie names
         """
-        if not self.session or not self.cache:
-            raise RuntimeError("Cannot loaded cached cookies in unbound plugin")
 
         cookie_filter = cookie_filter or (lambda c: True)
         removed = []
@@ -519,36 +576,133 @@ class Plugin:
 
         return removed
 
-    def input_ask(self, prompt):
-        if self._user_input_requester:
+    def input_ask(self, prompt: str) -> str:
+        user_input_requester: Optional[UserInputRequester] = self.session.get_option("user-input-requester")
+        if user_input_requester:
             try:
-                return self._user_input_requester.ask(prompt)
-            except OSError as e:
-                raise FatalPluginError("User input error: {0}".format(e))
-            except NotImplementedError:  # ignore this and raise a FatalPluginError
-                pass
+                return user_input_requester.ask(prompt)
+            except OSError as err:
+                raise FatalPluginError(f"User input error: {err}") from err
         raise FatalPluginError("This plugin requires user input, however it is not supported on this platform")
 
-    def input_ask_password(self, prompt):
-        if self._user_input_requester:
+    def input_ask_password(self, prompt: str) -> str:
+        user_input_requester: Optional[UserInputRequester] = self.session.get_option("user-input-requester")
+        if user_input_requester:
             try:
-                return self._user_input_requester.ask_password(prompt)
-            except OSError as e:
-                raise FatalPluginError("User input error: {0}".format(e))
-            except NotImplementedError:  # ignore this and raise a FatalPluginError
-                pass
+                return user_input_requester.ask_password(prompt)
+            except OSError as err:
+                raise FatalPluginError(f"User input error: {err}") from err
         raise FatalPluginError("This plugin requires user input, however it is not supported on this platform")
 
 
-def pluginmatcher(pattern: Pattern, priority: int = NORMAL_PRIORITY) -> Callable[[Type[Plugin]], Type[Plugin]]:
-    matcher = Matcher(pattern, priority)
+def pluginmatcher(
+    pattern: Pattern,
+    priority: int = NORMAL_PRIORITY,
+    name: Optional[str] = None,
+) -> Callable[[Type[Plugin]], Type[Plugin]]:
+    """
+    Decorator for plugin URL matchers.
+
+    A matcher consists of a compiled regular expression pattern for the plugin's input URL,
+    a priority value and an optional name.
+    The priority value determines which plugin gets chosen by
+    :meth:`Streamlink.resolve_url() <streamlink.session.Streamlink.resolve_url>` if multiple plugins match the input URL.
+    The matcher name can be used for accessing it and its matching result when multiple matchers are defined.
+
+    Plugins must at least have one matcher. If multiple matchers are defined, then the first matching one
+    according to the order of which they have been defined (top to bottom) will be responsible for setting the
+    :attr:`Plugin.matcher` and :attr:`Plugin.match` attributes on the :class:`Plugin` instance.
+    The :attr:`Plugin.matchers` and :attr:`Plugin.matches` attributes are affected by all defined matchers,
+    and both support referencing matchers and matches by matcher index and name.
+
+    .. code-block:: python
+
+        import re
+
+        from streamlink.plugin import HIGH_PRIORITY, Plugin, pluginmatcher
+
+
+        @pluginmatcher(re.compile("https?://example:1234/(?:foo|bar)/(?P<name>[^/]+)"))
+        @pluginmatcher(priority=HIGH_PRIORITY, pattern=re.compile(\"\"\"
+            https?://(?:
+                 sitenumberone
+                |adifferentsite
+                |somethingelse
+            )
+            /.+\\.m3u8
+        \"\"\", re.VERBOSE))
+        class MyPlugin(Plugin):
+            ...
+    """
+
+    matcher = Matcher(pattern, priority, name)
 
     def decorator(cls: Type[Plugin]) -> Type[Plugin]:
         if not issubclass(cls, Plugin):
-            raise TypeError(f"{repr(cls)} is not a Plugin")
+            raise TypeError(f"{cls.__name__} is not a Plugin")
         if cls.matchers is None:
-            cls.matchers = []
-        cls.matchers.insert(0, matcher)
+            cls.matchers = Matchers()
+        cls.matchers.register(matcher)
+
+        return cls
+
+    return decorator
+
+
+def pluginargument(
+    name: str,
+    required: bool = False,
+    requires: Optional[Union[str, Sequence[str]]] = None,
+    prompt: Optional[str] = None,
+    sensitive: bool = False,
+    argument_name: Optional[str] = None,
+    dest: Optional[str] = None,
+    **options,
+) -> Callable[[Type[Plugin]], Type[Plugin]]:
+    """
+    Decorator for plugin arguments. Takes the same arguments as :class:`Argument <streamlink.options.Argument>`.
+
+    .. code-block:: python
+
+        from streamlink.plugin import Plugin, pluginargument
+
+
+        @pluginargument(
+            "username",
+            requires=["password"],
+            metavar="EMAIL",
+            help="The username for your account.",
+        )
+        @pluginargument(
+            "password",
+            sensitive=True,
+            metavar="PASSWORD",
+            help="The password for your account.",
+        )
+        class MyPlugin(Plugin):
+            ...
+
+    This will add the ``--myplugin-username`` and ``--myplugin-password`` arguments to the CLI,
+    assuming the plugin's module name is ``myplugin``.
+    """
+
+    arg = Argument(
+        name,
+        required=required,
+        requires=requires,
+        prompt=prompt,
+        sensitive=sensitive,
+        argument_name=argument_name,
+        dest=dest,
+        **options,
+    )
+
+    def decorator(cls: Type[Plugin]) -> Type[Plugin]:
+        if not issubclass(cls, Plugin):
+            raise TypeError(f"{repr(cls)} is not a Plugin")  # noqa: RUF010  # builtins.repr gets monkeypatched in tests
+        if cls.arguments is None:
+            cls.arguments = Arguments()
+        cls.arguments.add(arg)
 
         return cls
 
@@ -559,4 +713,5 @@ __all__ = [
     "HIGH_PRIORITY", "NORMAL_PRIORITY", "LOW_PRIORITY", "NO_PRIORITY",
     "Plugin",
     "Matcher", "pluginmatcher",
+    "pluginargument",
 ]

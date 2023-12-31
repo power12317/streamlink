@@ -1,9 +1,17 @@
+"""
+$description Chinese live streaming platform for live video game broadcasts.
+$url zhanqi.tv
+$type live
+"""
+
 import logging
 import re
 
 from streamlink.plugin import Plugin, pluginmatcher
 from streamlink.plugin.api import validate
-from streamlink.stream import HLSStream, HTTPStream
+from streamlink.stream.hls import HLSStream
+from streamlink.stream.http import HTTPStream
+
 
 log = logging.getLogger(__name__)
 
@@ -16,18 +24,18 @@ _room_schema = validate.Schema(
     {
         "data": validate.any(None, {
             "status": validate.all(
-                validate.text,
-                validate.transform(int)
+                str,
+                validate.transform(int),
             ),
-            "videoId": validate.text
-        })
+            "videoId": str,
+        }),
     },
-    validate.get("data")
+    validate.get("data"),
 )
 
 
 @pluginmatcher(re.compile(
-    r"https?://(www\.)?zhanqi\.tv/(?P<channel>[^/]+)"
+    r"https?://(www\.)?zhanqi\.tv/(?P<channel>[^/]+)",
 ))
 class Zhanqitv(Plugin):
     def _get_streams(self):

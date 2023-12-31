@@ -19,10 +19,14 @@ needs_sphinx = '3.0'
 extensions = [
     'sphinx.ext.autodoc',
     'sphinx.ext.autosectionlabel',
+    'sphinx.ext.intersphinx',
+    'ext_html_template_vars',
     'ext_argparse',
     'ext_github',
+    'ext_plugins',
     'ext_releaseref',
-    'recommonmark'
+    'myst_parser',
+    'sphinx_design',
 ]
 
 autosectionlabel_prefix_document = True
@@ -38,7 +42,7 @@ master_doc = 'index'
 
 # General information about the project.
 project = 'Streamlink'
-copyright = '2021, Streamlink'
+copyright = '2023, Streamlink'
 
 # The version info for the project you're documenting, acts as replacement for
 # |version| and |release|, also used in various other places throughout the
@@ -86,6 +90,29 @@ exclude_patterns = ['_build', '_applications.rst']
 
 github_project = 'streamlink/streamlink'
 
+
+# -- Options for autodoc ---------------------------------------------------
+
+autodoc_default_options = {
+    "show-inheritance": True,
+    "members": True,
+    "member-order": "groupwise",  # autodoc_member_order
+    "class-doc-from": "both",  # autoclass_content
+}
+autodoc_inherit_docstrings = False
+autodoc_typehints = "description"
+
+
+# -- Options for intersphinx ---------------------------------------------------
+
+intersphinx_mapping = {
+    # "python": ("https://docs.python.org/3", None),
+    "requests": ("https://requests.readthedocs.io/en/stable/", None),
+}
+
+intersphinx_timeout = 60
+
+
 # -- Options for HTML output ---------------------------------------------------
 
 # The theme to use for HTML and HTML Help pages.  See the documentation for
@@ -95,10 +122,23 @@ html_theme = 'furo'
 # Theme options are theme-specific and customize the look and feel of a theme
 # further.  For a list of options available for each theme, see the
 # documentation.
-html_theme_options = {}
+html_theme_options = {
+    "source_repository": "https://github.com/streamlink/streamlink/",
+    "source_branch": "master",
+    "source_directory": "docs/",
+    "light_logo": "icon.svg",
+    "dark_logo": "icon.svg",
+}
 
 # Add any paths that contain custom themes here, relative to this directory.
 #html_theme_path = []
+
+# HTML template variables via the custom ext_html_template_vars extension
+html_template_vars = {
+    "oneliner": (
+        "A command-line utility that extracts streams from various services and pipes them into a video player of choice."
+    ),
+}
 
 # The name for this set of Sphinx documents.  If None, it defaults to
 # "<project> v<release> documentation".
@@ -122,10 +162,10 @@ html_logo = "../icon.svg"
 html_static_path = ['_static']
 
 html_css_files = [
-    'styles/custom.css',
-    'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.1/css/fontawesome.min.css',
-    'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.1/css/solid.min.css',
-    'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.1/css/brands.min.css',
+    "styles/custom.css",
+    "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.3.0/css/fontawesome.min.css",
+    "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.3.0/css/solid.min.css",
+    "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.3.0/css/brands.min.css",
 ]
 
 # If not '', a 'Last updated on:' timestamp is inserted at every page bottom,
@@ -179,10 +219,22 @@ htmlhelp_basename = 'streamlinkdoc'
 
 # -- Options for manual page output --------------------------------------------
 
+# Only include the man page in builds with the "man" tag set: via `-t man` (see Makefile)
+
+# noinspection PyUnresolvedReferences
+if not tags.tags.get("man"):  # type: ignore[name-defined]
+    exclude_patterns.append("_man.rst")
+
 # One entry per manual page. List of tuples
 # (source start file, name, description, authors, manual section).
 man_pages = [
-    ('_man', 'streamlink', 'extracts streams from various services and pipes them into a video player of choice', ['Streamlink Contributors'], 1)
+    (
+        "_man",
+        "streamlink",
+        "extracts streams from various services and pipes them into a video player of choice",
+        ["Streamlink Contributors"],
+        1,
+    ),
 ]
 
 # If true, show URL addresses after external links.

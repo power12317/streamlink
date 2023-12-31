@@ -1,28 +1,35 @@
+"""
+$description Spanish live TV sports channel owned by Gol Network.
+$url goltelevision.com
+$type live
+$region Spain
+"""
+
 import re
 
 from streamlink.plugin import Plugin, pluginmatcher
 from streamlink.plugin.api import validate
-from streamlink.stream import HLSStream
-from streamlink.utils import parse_json
+from streamlink.stream.hls import HLSStream
 
 
 @pluginmatcher(re.compile(
-    r"https?://(?:www\.)?goltelevision\.com/live"
+    r"https?://(?:www\.)?goltelevision\.com/en-directo",
 ))
 class GOLTelevision(Plugin):
-    api_url = "https://api.goltelevision.com/api/v1/media/hls/service/live"
-    api_schema = validate.Schema(validate.transform(parse_json), {
-        "code": 200,
-        "message": {
-            "success": {
-                "manifest": validate.url()
-            }
-        }
-    }, validate.get("message"), validate.get("success"), validate.get("manifest"))
-
     def _get_streams(self):
-        return HLSStream.parse_variant_playlist(self.session,
-                                                self.session.http.get(self.api_url, schema=self.api_schema))
+        self.session.http.headers.update({
+            "Origin": "https://goltelevision.com",
+            "Referer": "https://goltelevision.com/",
+        })
+        url = self.session.http.get(
+            "https://play.goltelevision.com/api/stream/live",
+            schema=validate.Schema(
+                validate.parse_json(),
+                {"manifest": validate.url()},
+                validate.get("manifest"),
+            ),
+        )
+        return HLSStream.parse_variant_playlist(self.session, url)
 
 
 __plugin__ = GOLTelevision

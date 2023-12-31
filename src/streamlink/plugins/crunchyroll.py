@@ -1,11 +1,22 @@
-import datetime
+"""
+$description Video streaming service focused on anime, manga, and dorama.
+$url crunchyroll.com
+$type vod
+$metadata id
+$metadata author
+$metadata category
+$metadata title
+"""
+
 import logging
 import re
 from uuid import uuid4
 
-from streamlink.plugin import Plugin, PluginArgument, PluginArguments, PluginError, pluginmatcher
+from streamlink.plugin import Plugin, PluginError, pluginargument, pluginmatcher
 from streamlink.plugin.api import validate
-from streamlink.stream import HLSStream
+from streamlink.stream.hls import HLSStream
+from streamlink.utils.times import parse_datetime
+
 
 log = logging.getLogger(__name__)
 
@@ -18,61 +29,54 @@ STREAM_WEIGHTS = {
 STREAM_NAMES = {
     "120k": "low",
     "328k": "mid",
-    "864k": "high"
+    "864k": "high",
 }
-
-
-def parse_timestamp(ts):
-    """Takes ISO 8601 format(string) and converts into a utc datetime(naive)"""
-    return (
-        datetime.datetime.strptime(ts[:-7], "%Y-%m-%dT%H:%M:%S")
-        + datetime.timedelta(hours=int(ts[-5:-3]), minutes=int(ts[-2:]))
-        * int(ts[-6:-5] + "1")
-    )
 
 
 _api_schema = validate.Schema({
     "error": bool,
-    validate.optional("code"): validate.text,
-    validate.optional("message"): validate.text,
+    validate.optional("code"): str,
+    validate.optional("message"): str,
     validate.optional("data"): object,
 })
 _media_schema = validate.Schema(
     {
+        validate.optional("name"): validate.any(str, None),
+        validate.optional("series_name"): validate.any(str, None),
+        validate.optional("media_type"): validate.any(str, None),
         "stream_data": validate.any(
             None,
             {
                 "streams": validate.all(
                     [{
-                        "quality": validate.any(validate.text, None),
+                        "quality": validate.any(str, None),
                         "url": validate.url(
                             scheme="http",
-                            path=validate.endswith(".m3u8")
+                            path=validate.endswith(".m3u8"),
                         ),
-                        validate.optional("video_encode_id"): validate.text
-                    }]
-                )
-            }
-        )
+                        validate.optional("video_encode_id"): str,
+                    }],
+                ),
+            },
+        ),
     },
-    validate.get("stream_data")
 )
 _login_schema = validate.Schema({
-    "auth": validate.any(validate.text, None),
+    "auth": validate.any(str, None),
     "expires": validate.all(
-        validate.text,
-        validate.transform(parse_timestamp)
+        str,
+        validate.transform(parse_datetime),
     ),
     "user": {
-        "username": validate.any(validate.text, None),
-        "email": validate.text
-    }
+        "username": validate.any(str, None),
+        "email": str,
+    },
 })
 _session_schema = validate.Schema(
     {
-        "session_id": validate.text
+        "session_id": str,
     },
-    validate.get("session_id")
+    validate.get("session_id"),
 )
 
 
@@ -88,16 +92,14 @@ class CrunchyrollAPIError(Exception):
 class CrunchyrollAPI:
     _api_url = "https://api.crunchyroll.com/{0}.0.json"
     _default_locale = "en_US"
-    _user_agent = "Dalvik/1.6.0 (Linux; U; Android 4.4.2; Android SDK built for x86 Build/KK)"
-    _version_code = 444
-    _version_name = "2.1.10"
-    _access_token = "WveH9VkPLrXvuNm"
-    _access_type = "com.crunchyroll.crunchyroid"
+    _version_name = "1.3.1.0"
+    _access_token = "LNDJgOit5yaRIWN"
+    _access_type = "com.crunchyroll.windows.desktop"
 
     def __init__(self, cache, session, session_id=None, locale=_default_locale):
         """Abstract the API to access to Crunchyroll data.
 
-        Can take saved credentials to use on it's calls to the API.
+        Can take saved credentials to use on its calls to the API.
         """
         self.cache = cache
         self.session = session
@@ -108,17 +110,6 @@ class CrunchyrollAPI:
             self.auth = cache.get("auth")
         self.device_id = cache.get("device_id") or self.generate_device_id()
         self.locale = locale
-        self.headers = {
-            "X-Android-Device-Is-GoogleTV": "0",
-            "X-Android-Device-Product": "google_sdk_x86",
-            "X-Android-Device-Model": "Android SDK built for x86",
-            "Using-Brightcove-Player": "1",
-            "X-Android-Release": "4.4.2",
-            "X-Android-SDK": "19",
-            "X-Android-Application-Version-Name": self._version_name,
-            "X-Android-Application-Version-Code": str(self._version_code),
-            'User-Agent': self._user_agent
-        }
 
     def _api_call(self, entrypoint, params=None, schema=None):
         """Makes a call against the api.
@@ -133,24 +124,24 @@ class CrunchyrollAPI:
         params = params or {}
         if self.session_id:
             params.update({
-                "session_id": self.session_id
+                "session_id": self.session_id,
             })
         else:
             params.update({
                 "device_id": self.device_id,
                 "device_type": self._access_type,
                 "access_token": self._access_token,
-                "version": self._version_code
             })
         params.update({
-            "locale": self.locale.replace('_', ''),
+            "locale": self.locale.replace("_", ""),
+            "version": self._version_name,
+            "connectivity_type": "ethernet",
         })
 
         if self.session_id:
             params["session_id"] = self.session_id
 
-        # The certificate used by Crunchyroll cannot be verified in some environments.
-        res = self.session.http.post(url, data=params, headers=self.headers, verify=False)
+        res = self.session.http.post(url, data=params)
         json_res = self.session.http.json(res, schema=_api_schema)
 
         if json_res["error"]:
@@ -167,7 +158,7 @@ class CrunchyrollAPI:
     def generate_device_id(self):
         device_id = str(uuid4())
         # cache the device id
-        self.cache.set("device_id", 365 * 24 * 60 * 60)
+        self.cache.set("device_id", device_id, expires=365 * 24 * 60 * 60)
         log.debug("Device ID: {0}".format(device_id))
         return device_id
 
@@ -191,7 +182,7 @@ class CrunchyrollAPI:
         """
         params = {
             "account": username,
-            "password": password
+            "password": password,
         }
 
         login = self._api_call("login", params, schema=_login_schema)
@@ -204,7 +195,7 @@ class CrunchyrollAPI:
             data = self._api_call("authenticate", {"auth": self.auth}, schema=_login_schema)
         except CrunchyrollAPIError:
             self.auth = None
-            self.cache.set("auth", None, expires_at=0)
+            self.cache.set("auth", None, expires=0)
             log.warning("Saved credentials have expired")
             return
 
@@ -240,54 +231,54 @@ class CrunchyrollAPI:
     (?:
         /(en-gb|es|es-es|pt-pt|pt-br|fr|de|ar|it|ru)
     )?
-    (?:/[^/&?]+)?
-    /[^/&?]+-(?P<media_id>\d+)
-""", re.VERBOSE))
-class Crunchyroll(Plugin):
-    arguments = PluginArguments(
-        PluginArgument(
-            "username",
-            metavar="USERNAME",
-            requires=["password"],
-            help="A Crunchyroll username to allow access to restricted streams."
-        ),
-        PluginArgument(
-            "password",
-            sensitive=True,
-            metavar="PASSWORD",
-            nargs="?",
-            const=None,
-            default=None,
-            help="""
-            A Crunchyroll password for use with --crunchyroll-username.
-
-            If left blank you will be prompted.
-            """
-        ),
-        PluginArgument(
-            "purge-credentials",
-            action="store_true",
-            help="""
-            Purge cached Crunchyroll credentials to initiate a new session
-            and reauthenticate.
-            """
-        ),
-        PluginArgument(
-            "session-id",
-            sensitive=True,
-            metavar="SESSION_ID",
-            help="""
-            Set a specific session ID for crunchyroll, can be used to bypass
-            region restrictions. If using an authenticated session ID, it is
-            recommended that the authentication parameters be omitted as the
-            session ID is account specific.
-
-            Note: The session ID will be overwritten if authentication is used
-            and the session ID does not match the account.
-            """
+    (?:
+        (?:
+            (?:/[^/&?]+)?
+            /[^/&?]+-(?P<media_id>\d+)
         )
+        |
+        /watch/(?P<beta_id>\w+)/[\w-]+
     )
+""", re.VERBOSE))
+@pluginargument(
+    "username",
+    requires=["password"],
+    metavar="USERNAME",
+    help="A Crunchyroll username to allow access to restricted streams.",
+)
+@pluginargument(
+    "password",
+    sensitive=True,
+    metavar="PASSWORD",
+    nargs="?",
+    const=None,
+    default=None,
+    help="""
+        A Crunchyroll password for use with --crunchyroll-username.
 
+        If left blank you will be prompted.
+    """,
+)
+@pluginargument(
+    "purge-credentials",
+    action="store_true",
+    help="Purge cached Crunchyroll credentials to initiate a new session and reauthenticate.",
+)
+@pluginargument(
+    "session-id",
+    sensitive=True,
+    metavar="SESSION_ID",
+    help="""
+        Set a specific session ID for crunchyroll, can be used to bypass
+        region restrictions. If using an authenticated session ID, it is
+        recommended that the authentication parameters be omitted as the
+        session ID is account specific.
+
+        Note: The session ID will be overwritten if authentication is used
+        and the session ID does not match the account.
+    """,
+)
+class Crunchyroll(Plugin):
     @classmethod
     def stream_weight(cls, key):
         weight = STREAM_WEIGHTS.get(key)
@@ -297,22 +288,53 @@ class Crunchyroll(Plugin):
         return Plugin.stream_weight(key)
 
     def _get_streams(self):
-        api = self._create_api()
-        media_id = int(self.match.group("media_id"))
+        beta_id = self.match.group("beta_id")
+        if beta_id:
+            json = self.session.http.get(self.url, schema=validate.Schema(
+                validate.parse_html(),
+                validate.xml_xpath_string(".//script[contains(text(), 'window.__INITIAL_STATE__')]/text()"),
+                validate.none_or_all(
+                    re.compile(r"window.__INITIAL_STATE__\s*=\s*({.*});"),
+                    validate.none_or_all(
+                        validate.get(1),
+                        validate.parse_json(),
+                        validate.none_or_all(
+                            {"content": {"byId": {str: {"external_id": validate.all(
+                                validate.transform(lambda s: int(s.replace("EPI.", ""))),
+                            )}}}},
+                            validate.get(("content", "byId")),
+                        ),
+                    ),
+                ),
+            ))
+            if not json or beta_id not in json:
+                return
+            media_id = json[beta_id]["external_id"]
+        else:
+            media_id = int(self.match.group("media_id"))
 
+        api = self._create_api()
         try:
             # the media.stream_data field is required, no stream data is returned otherwise
-            info = api.get_info(media_id, fields=["media.stream_data"], schema=_media_schema)
+            info = api.get_info(media_id, fields=["media.name", "media.series_name",
+                                "media.media_type", "media.stream_data"], schema=_media_schema)
         except CrunchyrollAPIError as err:
-            raise PluginError(f"Media lookup error: {err.msg}")
+            raise PluginError(f"Media lookup error: {err.msg}") from err
 
         if not info:
             return
 
         streams = {}
 
+        self.id = media_id
+        self.title = info.get("name")
+        self.author = info.get("series_name")
+        self.category = info.get("media_type")
+
+        info = info["stream_data"]
+
         # The adaptive quality stream sometimes a subset of all the other streams listed, ultra is no included
-        has_adaptive = any([s["quality"] == "adaptive" for s in info["streams"]])
+        has_adaptive = any(s["quality"] == "adaptive" for s in info["streams"])
         if has_adaptive:
             log.debug("Loading streams from adaptive playlist")
             for stream in filter(lambda x: x["quality"] == "adaptive", info["streams"]):
@@ -337,14 +359,13 @@ class Crunchyroll(Plugin):
         return streams
 
     def _create_api(self):
-        """Creates a new CrunchyrollAPI object, initiates it's session and
+        """Creates a new CrunchyrollAPI object, initiates its session and
         tries to authenticate it either by using saved credentials or the
         user's username and password.
         """
         if self.options.get("purge_credentials"):
-            self.cache.set("session_id", None, 0)
-            self.cache.set("auth", None, 0)
-            self.cache.set("session_id", None, 0)
+            self.cache.set("device_id", None, expires=0)
+            self.cache.set("auth", None, expires=0)
 
         # use the crunchyroll locale as an override, for backwards compatibility
         locale = self.get_option("locale") or self.session.localization.language_code
@@ -373,12 +394,9 @@ class Crunchyroll(Plugin):
                     log.info(f"Logged in as '{login_name}'")
 
                 except CrunchyrollAPIError as err:
-                    raise PluginError(f"Authentication error: {err.msg}")
+                    raise PluginError(f"Authentication error: {err.msg}") from err
             if not api.auth:
-                log.warning(
-                    "No authentication provided, you won't be able to access "
-                    "premium restricted content"
-                )
+                log.warning("No authentication provided, you won't be able to access premium restricted content")
 
         return api
 

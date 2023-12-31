@@ -1,6 +1,98 @@
 Deprecations
 ============
 
+streamlink 5.4.0
+----------------
+
+--force-progress
+^^^^^^^^^^^^^^^^
+
+The ``--force-progress`` CLI argument has been deprecated in favor of :option:`--progress=force`.
+
+
+streamlink 5.3.0
+----------------
+
+Global plugin arguments
+^^^^^^^^^^^^^^^^^^^^^^^
+
+The ``is_global=True`` :py:class:`plugin argument <streamlink.options.Argument>` parameter has been deprecated.
+Instead of defining a global plugin argument to set a key-value pair on the plugin's options, use the respective option on
+the plugin's Streamlink session instance instead.
+
+:bdg-ref-danger:`Removed in 6.0.0 <migrations:Global plugin arguments>`
+
+
+streamlink 5.2.0
+----------------
+
+plugin.api.validate.text
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+The ``plugin.api.validate.text`` alias for ``str`` has been marked as deprecated, as it is a remnant of the py2 implementation.
+Simply replace ``validate.text`` with ``str`` in each validation schema.
+
+:bdg-ref-danger:`Removed in 6.0.0 <migrations:plugin.api.validate.text>`
+
+
+streamlink 5.0.0
+----------------
+
+Plugin.__init__(self, url) compatibility wrapper
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With the removal of the ``Plugin.bind()`` class method which was used for setting up the
+:py:class:`Streamlink <streamlink.session.Streamlink>` session instance and module name in each plugin class,
+the :py:class:`Plugin <streamlink.plugin.Plugin>` constructor's signature was changed and it now requires
+the ``session`` and ``url`` arguments. Implementors of custom plugins should define variable positional arguments and keyword
+arguments when subclassing and adding a custom constructor (``*args, **kwargs``), and the ``url`` should be accessed via
+``self.url`` after calling the constructor of the super class.
+
+Compatibility wrappers were added for old custom plugin implementations, and a deprecation message will be shown until
+the compatibility wrappers will get removed in a future release.
+
+:bdg-ref-danger:`Removed in 6.0.0 <migrations:Plugin.__init__(self, url) compatibility wrapper>`
+
+
+streamlink 4.2.0
+----------------
+
+url_master in HLSStream
+^^^^^^^^^^^^^^^^^^^^^^^
+
+The ``url_master`` parameter and attribute of the :py:class:`HLSStream <streamlink.stream.HLSStream>`
+and :py:class:`MuxedHLSStream <streamlink.stream.MuxedHLSStream>` classes have been deprecated in favor of
+the ``multivariant`` parameter and attribute. ``multivariant`` is an :py:class:`M3U8` reference of the parsed
+HLS multivariant playlist.
+
+
+streamlink 3.0.0
+----------------
+
+https-proxy option
+^^^^^^^^^^^^^^^^^^
+
+:ref:`HTTPS proxy CLI option <cli:HTTP options>` and the respective :ref:`Session options <api/session:Session>`
+have been deprecated in favor of a single :option:`--http-proxy` that sets the proxy for all HTTP and
+HTTPS requests, including WebSocket connections.
+
+
+streamlink 2.4.0
+----------------
+
+Stream-type related CLI arguments
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+:ref:`Stream-type related CLI arguments <cli:Stream transport options>` and the respective
+:ref:`Session options <api/session:Session>` have been deprecated in favor of existing generic arguments/options,
+to avoid redundancy and potential confusion.
+
+- use :option:`--stream-segment-attempts` instead of ``--{dash,hds,hls}-segment-attempts``
+- use :option:`--stream-segment-threads` instead of ``--{dash,hds,hls}-segment-threads``
+- use :option:`--stream-segment-timeout` instead of ``--{dash,hds,hls}-segment-timeout``
+- use :option:`--stream-timeout` instead of ``--{dash,hds,hls,rtmp,http-stream}-timeout``
+
+
 streamlink 2.3.0
 ----------------
 
@@ -83,6 +175,8 @@ message will be written to the info log output for the first plugin that gets re
    multiple ``@pluginmatcher`` decorators and/or an improved ``_get_streams()`` method which returns ``None`` or raises a
    ``NoStreamsError`` when there are no streams to be found on that particular URL.
 
+:bdg-ref-danger:`Removed in 6.0.0 <migrations:Plugin.can_handle_url() and Plugin.priority()>`
+
 
 streamlink 2.2.0
 ----------------
@@ -115,29 +209,34 @@ To resolve this, move the config file(s) to the correct location or copy the con
 
 **Deprecated paths**
 
-.. rst-class:: table-custom-layout table-custom-layout-platform-locations
+.. list-table::
+    :header-rows: 1
+    :class: table-custom-layout table-custom-layout-platform-locations
 
-========= ========
-Platform  Location
-========= ========
-Linux/BSD - ``${HOME}/.streamlinkrc``
-macOS     - ``${XDG_CONFIG_HOME:-${HOME}/.config}/streamlink/config``
-          - ``${HOME}/.streamlinkrc``
-Windows   - ``%APPDATA%\streamlink\streamlinkrc``
-========= ========
+    * - Platform
+      - Location
+    * - Linux/BSD
+      - - ``${HOME}/.streamlinkrc``
+    * - macOS
+      - - ``${XDG_CONFIG_HOME:-${HOME}/.config}/streamlink/config``
+        - ``${HOME}/.streamlinkrc``
+    * - Windows
+      - - ``%APPDATA%\streamlink\streamlinkrc``
 
 **Migration**
 
-.. rst-class:: table-custom-layout table-custom-layout-platform-locations
+.. list-table::
+    :header-rows: 1
+    :class: table-custom-layout table-custom-layout-platform-locations
 
-========= ========
-Platform  Location
-========= ========
-Linux/BSD ``${XDG_CONFIG_HOME:-${HOME}/.config}/streamlink/config``
-macOS     ``${HOME}/Library/Application Support/streamlink/config``
-Windows   ``%APPDATA%\streamlink\config``
-========= ========
-
+    * - Platform
+      - Location
+    * - Linux/BSD
+      - ``${XDG_CONFIG_HOME:-${HOME}/.config}/streamlink/config``
+    * - macOS
+      - ``${HOME}/Library/Application Support/streamlink/config``
+    * - Windows
+      - ``%APPDATA%\streamlink\config``
 
 Custom plugins sideloading paths
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -147,22 +246,26 @@ Old and deprecated paths will be dropped in the future.
 
 **Deprecated paths**
 
-.. rst-class:: table-custom-layout table-custom-layout-platform-locations
+.. list-table::
+    :header-rows: 1
+    :class: table-custom-layout table-custom-layout-platform-locations
 
-========= ========
-Platform  Location
-========= ========
-Linux/BSD ``${XDG_CONFIG_HOME:-${HOME}/.config}/streamlink/plugins``
-macOS     ``${XDG_CONFIG_HOME:-${HOME}/.config}/streamlink/plugins``
-========= ========
+    * - Platform
+      - Location
+    * - Linux/BSD
+      - ``${XDG_CONFIG_HOME:-${HOME}/.config}/streamlink/plugins``
+    * - macOS
+      - ``${XDG_CONFIG_HOME:-${HOME}/.config}/streamlink/plugins``
 
 **Migration**
 
-.. rst-class:: table-custom-layout table-custom-layout-platform-locations
+.. list-table::
+    :header-rows: 1
+    :class: table-custom-layout table-custom-layout-platform-locations
 
-========= ========
-Platform  Location
-========= ========
-Linux/BSD ``${XDG_DATA_HOME:-${HOME}/.local/share}/streamlink/plugins``
-macOS     ``${HOME}/Library/Application Support/streamlink/plugins``
-========= ========
+    * - Platform
+      - Location
+    * - Linux/BSD
+      - ``${XDG_DATA_HOME:-${HOME}/.local/share}/streamlink/plugins``
+    * - macOS
+      - ``${HOME}/Library/Application Support/streamlink/plugins``

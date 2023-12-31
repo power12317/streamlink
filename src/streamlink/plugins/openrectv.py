@@ -1,63 +1,79 @@
+"""
+$description Japanese live-streaming and video hosting social platform.
+$url openrec.tv
+$type live, vod
+"""
+
 import logging
 import re
 
-from streamlink.plugin import Plugin, PluginArgument, PluginArguments, pluginmatcher
+from streamlink.plugin import Plugin, pluginargument, pluginmatcher
 from streamlink.plugin.api import validate
-from streamlink.stream import HLSStream
+from streamlink.stream.hls import HLSStream
+
 
 log = logging.getLogger(__name__)
 
 
 @pluginmatcher(re.compile(
-    r"https?://(?:www\.)?openrec\.tv/(?:live|movie)/(?P<id>[^/]+)"
+    r"https?://(?:www\.)?openrec\.tv/(?:live|movie)/(?P<id>[^/]+)",
 ))
+@pluginargument(
+    "email",
+    requires=["password"],
+    metavar="EMAIL",
+    help="The email associated with your openrectv account, required to access any openrectv stream.",
+)
+@pluginargument(
+    "password",
+    sensitive=True,
+    metavar="PASSWORD",
+    help="An openrectv account password to use with --openrectv-email.",
+)
 class OPENRECtv(Plugin):
     _stores_re = re.compile(r"window.stores\s*=\s*({.*?});", re.DOTALL | re.MULTILINE)
     _config_re = re.compile(r"window.sharedConfig\s*=\s*({.*?});", re.DOTALL | re.MULTILINE)
 
-    api_url = "https://public.openrec.tv/external/api/v5/movies/{id}"
+    movie_info_url = "https://public.openrec.tv/external/api/v5/movies/{id}"
+    subscription_info_url = "https://apiv5.openrec.tv/api/v5/movies/{id}/detail"
     login_url = "https://www.openrec.tv/viewapp/v4/mobile/user/login"
 
     _info_schema = validate.Schema({
-        validate.optional("id"): validate.text,
-        validate.optional("title"): validate.text,
-        validate.optional("movie_type"): validate.text,
+        validate.optional("id"): str,
+        validate.optional("title"): str,
+        validate.optional("movie_type"): str,
         validate.optional("onair_status"): validate.any(None, int),
+        validate.optional("public_type"): str,
         validate.optional("media"): {
             "url": validate.any(None, validate.url()),
             "url_public": validate.any(None, validate.url()),
             "url_ull": validate.any(None, validate.url()),
-        }
+        },
+        validate.optional("subs_trial_media"): {
+            "url": validate.any(None, validate.url()),
+            "url_ull": validate.any(None, validate.url()),
+        },
+    })
+
+    _subscription_schema = validate.Schema({
+        validate.optional("status"): int,
+        validate.optional("data"): {
+            "items": [{
+                "media": {
+                    "url": validate.any(None, validate.url()),
+                },
+            }],
+        },
     })
 
     _login_schema = validate.Schema({
-        validate.optional("error_message"): validate.text,
+        validate.optional("error_message"): str,
         "status": int,
-        validate.optional("data"): object
+        validate.optional("data"): object,
     })
 
-    arguments = PluginArguments(
-        PluginArgument(
-            "email",
-            requires=["password"],
-            metavar="EMAIL",
-            help="""
-            The email associated with your openrectv account,
-            required to access any openrectv stream.
-            """),
-        PluginArgument(
-            "password",
-            sensitive=True,
-            metavar="PASSWORD",
-            help="""
-            An openrectv account password to use with --openrectv-email.
-            """)
-    )
-
-    def __init__(self, url):
-        super().__init__(url)
-        self.author = None
-        self.title = None
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self.video_id = None
 
     def login(self, email, password):
@@ -70,15 +86,29 @@ class OPENRECtv(Plugin):
         return data["status"] == 0
 
     def _get_movie_data(self):
-        url = self.api_url.format(id=self.video_id)
+        url = self.movie_info_url.format(id=self.video_id)
         res = self.session.http.get(url, headers={
             "access-token": self.session.http.cookies.get("access_token"),
-            "uuid": self.session.http.cookies.get("uuid")
+            "uuid": self.session.http.cookies.get("uuid"),
         })
         data = self.session.http.json(res, schema=self._info_schema)
 
         if data["id"]:
             log.debug("Got valid detail response")
+            return data
+        else:
+            log.error("Failed to get video stream: {0}".format(data["message"]))
+
+    def _get_subscription_movie_data(self):
+        url = self.subscription_info_url.format(id=self.video_id)
+        res = self.session.http.get(url, headers={
+            "access-token": self.session.http.cookies.get("access_token"),
+            "uuid": self.session.http.cookies.get("uuid"),
+        })
+        data = self.session.http.json(res, schema=self._subscription_schema)
+
+        if data["status"] == 0:
+            log.debug("Got valid subscription info")
             return data
         else:
             log.error("Failed to get video stream: {0}".format(data["message"]))
@@ -94,7 +124,7 @@ class OPENRECtv(Plugin):
             return mdata["title"]
 
     def _get_streams(self):
-        self.video_id = self.url.rsplit('/', 1)[-1]
+        self.video_id = self.url.rsplit("/", 1)[-1]
         if self.get_option("email") and self.get_option("password"):
             self.login(self.get_option("email"), self.get_option("password"))
         mdata = self._get_movie_data()
@@ -102,9 +132,13 @@ class OPENRECtv(Plugin):
         if mdata:
             log.debug("Found video: {0} ({1})".format(mdata["title"], mdata["id"]))
             m3u8_file = None
+            # subscription
+            if mdata["public_type"] == "member":
+                subs_data = self._get_subscription_movie_data()
+                m3u8_file = subs_data["data"]["items"][0]["media"]["url"]
             # streaming
-            if mdata["onair_status"] == 1:
-                m3u8_file = mdata["media"]["url_ull"]
+            elif mdata["onair_status"] == 1:
+                m3u8_file = mdata["media"]["url_ull"] or mdata["subs_trial_media"]["url_ull"]
             # archive
             elif mdata["onair_status"] == 2 and mdata["media"]["url_public"] is not None:
                 m3u8_file = mdata["media"]["url_public"].replace("public.m3u8", "playlist.m3u8")
@@ -117,7 +151,8 @@ class OPENRECtv(Plugin):
             if m3u8_file is not None:
                 yield from HLSStream.parse_variant_playlist(
                     self.session,
-                    m3u8_file
+                    m3u8_file,
+                    headers={"Referer": self.url},
                 ).items()
 
         else:

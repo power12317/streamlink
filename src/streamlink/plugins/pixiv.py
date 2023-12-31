@@ -1,17 +1,47 @@
+"""
+$description Global live-streaming platform for the creative community.
+$url sketch.pixiv.net
+$type live
+"""
+
 import logging
 import re
 
-from streamlink.exceptions import FatalPluginError, NoStreamsError, PluginError
-from streamlink.plugin import Plugin, PluginArgument, PluginArguments, pluginmatcher
+from streamlink.exceptions import FatalPluginError, NoStreamsError
+from streamlink.plugin import Plugin, pluginargument, pluginmatcher
 from streamlink.plugin.api import validate
-from streamlink.stream import HLSStream
+from streamlink.stream.hls import HLSStream
+
 
 log = logging.getLogger(__name__)
 
 
 @pluginmatcher(re.compile(
-    r"https?://sketch\.pixiv\.net/@?(?P<user>[^/]+)"
+    r"https?://sketch\.pixiv\.net/@?(?P<user>[^/]+)",
 ))
+@pluginargument(
+    "sessionid",
+    requires=["devicetoken"],
+    sensitive=True,
+    metavar="SESSIONID",
+    help="The pixiv.net sessionid that's used in pixiv's PHPSESSID cookie.",
+)
+@pluginargument(
+    "devicetoken",
+    sensitive=True,
+    metavar="DEVICETOKEN",
+    help="The pixiv.net device token that's used in pixiv's device_token cookie.",
+)
+@pluginargument(
+    "purge-credentials",
+    action="store_true",
+    help="Purge cached Pixiv credentials to initiate a new session and reauthenticate.",
+)
+@pluginargument(
+    "performer",
+    metavar="USER",
+    help="Select a co-host stream instead of the owner stream.",
+)
 class Pixiv(Plugin):
     _post_key_re = re.compile(
         r"""name=["']post_key["']\svalue=["'](?P<data>[^"']+)["']""")
@@ -19,75 +49,40 @@ class Pixiv(Plugin):
     _user_dict_schema = validate.Schema(
         {
             "user": {
-                "unique_name": validate.text,
-                "name": validate.text
+                "unique_name": str,
+                "name": str,
             },
             validate.optional("hls_movie"): {
-                "url": validate.text
-            }
-        }
+                "url": str,
+            },
+        },
     )
 
     _user_schema = validate.Schema(
         {
             "owner": _user_dict_schema,
             "performers": [
-                validate.any(_user_dict_schema, None)
-            ]
-        }
+                validate.any(_user_dict_schema, None),
+            ],
+        },
     )
 
     _data_lives_schema = validate.Schema(
         {
             "data": {
-                "lives": [_user_schema]
-            }
+                "lives": [_user_schema],
+            },
         },
         validate.get("data"),
-        validate.get("lives")
+        validate.get("lives"),
     )
 
     api_lives = "https://sketch.pixiv.net/api/lives.json"
     login_url_get = "https://accounts.pixiv.net/login"
     login_url_post = "https://accounts.pixiv.net/api/login"
 
-    arguments = PluginArguments(
-        PluginArgument(
-            "sessionid",
-            requires=["devicetoken"],
-            sensitive=True,
-            metavar="SESSIONID",
-            help="""
-        The pixiv.net sessionid that's used in pixivs PHPSESSID cookie.
-        can be used instead of the username/password login process.
-        """
-        ),
-        PluginArgument(
-            "devicetoken",
-            sensitive=True,
-            metavar="DEVICETOKEN",
-            help="""
-        The pixiv.net device token that's used in pixivs device_token cookie.
-        can be used instead of the username/password login process.
-        """
-        ),
-        PluginArgument(
-            "purge-credentials",
-            action="store_true",
-            help="""
-        Purge cached Pixiv credentials to initiate a new session
-        and reauthenticate.
-        """),
-        PluginArgument(
-            "performer",
-            metavar="USER",
-            help="""
-        Select a co-host stream instead of the owner stream.
-        """)
-    )
-
-    def __init__(self, url):
-        super().__init__(url)
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self._authed = (self.session.http.cookies.get("PHPSESSID")
                         and self.session.http.cookies.get("device_token"))
         self.session.http.headers.update({"Referer": self.url})
@@ -95,8 +90,8 @@ class Pixiv(Plugin):
     def _login_using_session_id_and_device_token(self, session_id, device_token):
         self.session.http.get(self.login_url_get)
 
-        self.session.http.cookies.set('PHPSESSID', session_id, domain='.pixiv.net', path='/')
-        self.session.http.cookies.set('device_token', device_token, domain='.pixiv.net', path='/')
+        self.session.http.cookies.set("PHPSESSID", session_id, domain=".pixiv.net", path="/")
+        self.session.http.cookies.set("device_token", device_token, domain=".pixiv.net", path="/")
 
         self.save_cookies()
         log.info("Successfully set sessionId and deviceToken")
@@ -117,7 +112,7 @@ class Pixiv(Plugin):
             if item["owner"]["user"]["unique_name"] == self.match.group("user"):
                 return item
 
-        raise NoStreamsError(self.url)
+        raise NoStreamsError
 
     def _get_streams(self):
         login_session_id = self.get_option("sessionid")
@@ -130,25 +125,20 @@ class Pixiv(Plugin):
 
         if self._authed:
             log.debug("Attempting to authenticate using cached cookies")
-        elif not self._authed and login_session_id and login_device_token:
+        elif login_session_id and login_device_token:
             self._login_using_session_id_and_device_token(login_session_id, login_device_token)
 
         streamer_data = self.get_streamer_data()
         performers = streamer_data.get("performers")
         log.trace("{0!r}".format(streamer_data))
         if performers:
-            co_hosts = []
-            # create a list of all available performers
-            for p in performers:
-                co_hosts += [(p["user"]["unique_name"], p["user"]["name"])]
-
+            co_hosts = [(p["user"]["unique_name"], p["user"]["name"]) for p in performers]
             log.info("Available hosts: {0}".format(", ".join(
                 ["{0} ({1})".format(k, v) for k, v in co_hosts])))
 
             # control if the host from --pixiv-performer is valid,
             # if not let the User select a different host
-            if (self.get_option("performer")
-                    and not self.get_option("performer") in [v[0] for v in co_hosts]):
+            if self.get_option("performer") and self.get_option("performer") not in [v[0] for v in co_hosts]:
 
                 # print the owner as 0
                 log.info("0 - {0} ({1})".format(
@@ -168,9 +158,11 @@ class Pixiv(Plugin):
                         # other co-hosts
                         self.set_option("performer", co_hosts[number - 1][0])
                 except FatalPluginError:
-                    raise PluginError("Selected performer is invalid.")
+                    log.error("Selected performer is invalid.")
+                    return
                 except (IndexError, ValueError, TypeError):
-                    raise PluginError("Input is invalid")
+                    log.error("Input is invalid")
+                    return
 
         # ignore the owner stream, if a performer is selected
         # or use it when there are no other performers

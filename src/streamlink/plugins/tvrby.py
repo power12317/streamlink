@@ -1,15 +1,23 @@
+"""
+$description Live TV channels from BTRC, a Belarusian public, state-owned broadcaster.
+$url tvr.by
+$type live
+$region Belarus
+"""
+
 import logging
 import re
 
 from streamlink.plugin import Plugin, pluginmatcher
 from streamlink.plugin.api import validate
-from streamlink.stream import HLSStream
+from streamlink.stream.hls import HLSStream
+
 
 log = logging.getLogger(__name__)
 
 
 @pluginmatcher(re.compile(
-    r"https?://(?:www\.)?tvr\.by/televidenie/belarus"
+    r"https?://(?:www\.)?tvr\.by/televidenie/belarus",
 ))
 class TVRBy(Plugin):
     file_re = re.compile(r"""(?P<url>https://stream\.hoster\.by[^"',]+\.m3u8[^"',]*)""")
@@ -26,11 +34,11 @@ class TVRBy(Plugin):
         ),
     )
 
-    def __init__(self, url):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         # ensure the URL ends with a /
-        if not url.endswith("/"):
-            url += "/"
-        super().__init__(url)
+        if not self.url.endswith("/"):
+            self.url += "/"
 
     def _get_streams(self):
         res = self.session.http.get(self.url)

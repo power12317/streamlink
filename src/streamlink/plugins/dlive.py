@@ -1,116 +1,152 @@
-import json
+"""
+$description Global live-streaming platform owned by BitTorrent, Inc.
+$url dlive.tv
+$type live, vod
+$metadata id
+$metadata author
+$metadata category
+$metadata title
+"""
+
 import logging
 import re
-from urllib.parse import unquote_plus
+from textwrap import dedent
 
-from streamlink.plugin import Plugin, PluginError, pluginmatcher
+from streamlink.plugin import Plugin, pluginmatcher
 from streamlink.plugin.api import validate
-from streamlink.stream import HLSStream
+from streamlink.stream.hls import HLSStream
+
 
 log = logging.getLogger(__name__)
 
 
-QUALITY_WEIGHTS = {
-    "src": 1080,
-}
-
-
-@pluginmatcher(re.compile(r"""
-    https?://(?:www\.)?dlive\.tv/
-    (?:
-        p/(?P<video>[^/]+)
-        |
-        (?P<channel>[^/]+)
-    )
-""", re.VERBOSE))
+@pluginmatcher(
+    name="live",
+    pattern=re.compile(
+        r"https?://(?:www\.)?dlive\.tv/(?P<channel>[^/?#]+)(?:$|[?#])",
+    ),
+)
+@pluginmatcher(
+    name="vod",
+    pattern=re.compile(
+        r"https?://(?:www\.)?dlive\.tv/p/(?P<video>[^/?#]+)(?:$|[?#])",
+    ),
+)
 class DLive(Plugin):
-    _re_videoPlaybackUrl = re.compile(r'"playbackUrl"\s*:\s*"([^"]+\.m3u8)"')
+    URL_API = "https://graphigo.prd.dlive.tv/"
+    URL_LIVE = "https://live.prd.dlive.tv/hls/live/{username}.m3u8"
 
-    _schema_userByDisplayName = validate.Schema({
-        "data": {
-            "userByDisplayName": {
-                "livestream": validate.any(None, {
-                    "title": validate.text
-                }),
-                "username": validate.text
-            }
-        }},
-        validate.get("data"),
-        validate.get("userByDisplayName")
-    )
-    _schema_videoPlaybackUrl = validate.Schema(
-        validate.transform(_re_videoPlaybackUrl.search),
-        validate.any(None, validate.all(
-            validate.get(1),
-            validate.transform(unquote_plus),
-            validate.transform(lambda url: bytes(url, "utf-8").decode("unicode_escape")),
-            validate.url()
-        ))
-    )
+    QUALITY_WEIGHTS = {
+        "src": 1080,
+    }
 
     @classmethod
     def stream_weight(cls, key):
-        weight = QUALITY_WEIGHTS.get(key)
+        weight = cls.QUALITY_WEIGHTS.get(key)
         if weight:
             return weight, "dlive"
 
-        return Plugin.stream_weight(key)
+        return super().stream_weight(key)
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.author = None
-        self.title = None
+    def _get_streams_video(self, video):
+        log.debug(f"Getting video HLS streams for {video}")
 
-        self.video = self.match.group("video")
-        self.channel = self.match.group("channel")
-
-    def get_author(self):
-        return self.author
-
-    def get_title(self):
-        return self.title
-
-    def _get_streams_video(self):
-        log.debug("Getting video HLS streams for {0}".format(self.video))
-        try:
-            hls_url = self.session.http.get(self.url, schema=self._schema_videoPlaybackUrl)
-            if hls_url is None:
-                return
-        except PluginError:
-            return
-
-        return HLSStream.parse_variant_playlist(self.session, hls_url)
-
-    def _get_streams_live(self):
-        log.debug("Getting live HLS streams for {0}".format(self.channel))
-        try:
-            data = json.dumps({"query": """query {{
-                userByDisplayName(displayname:"{displayname}") {{
-                    livestream {{
-                        title
+        self.id = video
+        hls_url, self.author, self.category, self.title = self.session.http.post(
+            self.URL_API,
+            json={
+                "query": dedent(f"""
+                    query {{
+                        pastBroadcast(permlink:"{video}") {{
+                            playbackUrl
+                            creator {{
+                                username
+                            }}
+                            category {{
+                                title
+                            }}
+                            title
+                        }}
                     }}
-                    username
-                }}
-            }}""".format(displayname=self.channel)})
-            res = self.session.http.post("https://graphigo.prd.dlive.tv/", data=data)
-            res = self.session.http.json(res, schema=self._schema_userByDisplayName)
-            if res["livestream"] is None:
-                return
-        except PluginError:
-            return
-
-        self.author = self.channel
-        self.title = res["livestream"]["title"]
-
-        hls_url = "https://live.prd.dlive.tv/hls/live/{0}.m3u8".format(res["username"])
+                """),
+            },
+            schema=validate.Schema(
+                validate.parse_json(),
+                {
+                    "data": {
+                        "pastBroadcast": {
+                            "playbackUrl": validate.url(path=validate.endswith(".m3u8")),
+                            "creator": {
+                                "username": str,
+                            },
+                            "category": {
+                                "title": str,
+                            },
+                            "title": str,
+                        },
+                    },
+                },
+                validate.get(("data", "pastBroadcast")),
+                validate.union_get(
+                    "playbackUrl",
+                    ("creator", "username"),
+                    ("category", "title"),
+                    "title",
+                ),
+            ),
+        )
 
         return HLSStream.parse_variant_playlist(self.session, hls_url)
+
+    def _get_streams_live(self, channel):
+        log.debug(f"Getting live HLS streams for {channel}")
+
+        self.author = channel
+        username, self.title = self.session.http.post(
+            self.URL_API,
+            json={
+                "query": dedent(f"""
+                    query {{
+                        userByDisplayName(displayname:"{channel}") {{
+                            username
+                            livestream {{
+                                title
+                            }}
+                        }}
+                    }}
+                """),
+            },
+            schema=validate.Schema(
+                validate.parse_json(),
+                {
+                    "data": {
+                        "userByDisplayName": {
+                            "username": str,
+                            "livestream": {
+                                "title": str,
+                            },
+                        },
+                    },
+                },
+                validate.get(("data", "userByDisplayName")),
+                validate.union_get(
+                    "username",
+                    ("livestream", "title"),
+                ),
+            ),
+        )
+
+        return HLSStream.parse_variant_playlist(self.session, self.URL_LIVE.format(username=username))
 
     def _get_streams(self):
-        if self.video:
-            return self._get_streams_video()
-        elif self.channel:
-            return self._get_streams_live()
+        self.session.http.headers.update({
+            "Referer": "https://dlive.tv/",
+        })
+
+        if self.matches["live"]:
+            return self._get_streams_live(self.match["channel"])
+        if self.matches["vod"]:
+            return self._get_streams_video(self.match["video"])
 
 
 __plugin__ = DLive

@@ -1,15 +1,23 @@
+"""
+$description Live TV channels and video on-demand service from the BBC, a British public, state-owned broadcaster.
+$url bbc.co.uk/iplayer
+$type live, vod
+$region United Kingdom
+"""
+
 import base64
 import logging
 import re
 from collections import defaultdict
 from hashlib import sha1
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
-from streamlink.plugin import Plugin, PluginArgument, PluginArguments, PluginError, pluginmatcher
+from streamlink.plugin import Plugin, PluginError, pluginargument, pluginmatcher
 from streamlink.plugin.api import validate
-from streamlink.stream import HDSStream, HLSStream
 from streamlink.stream.dash import DASHStream
-from streamlink.utils import parse_json
+from streamlink.stream.hls import HLSStream
+from streamlink.utils.parse import parse_json
+
 
 log = logging.getLogger(__name__)
 
@@ -22,65 +30,66 @@ log = logging.getLogger(__name__)
         live/(?P<channel_name>\w+)
     )
 """, re.VERBOSE))
+@pluginargument(
+    "username",
+    requires=["password"],
+    metavar="USERNAME",
+    help="The username used to register with bbc.co.uk.",
+)
+@pluginargument(
+    "password",
+    prompt="Enter bbc.co.uk account password",
+    sensitive=True,
+    metavar="PASSWORD",
+    help="A bbc.co.uk account password to use with --bbciplayer-username.",
+)
+@pluginargument(
+    "hd",
+    action="store_true",
+    help="Prefer HD streams over local SD streams, some live programmes may not be broadcast in HD.",
+)
 class BBCiPlayer(Plugin):
     """
     Allows streaming of live channels from bbc.co.uk/iplayer/live/* and of iPlayer programmes from
     bbc.co.uk/iplayer/episode/*
     """
     mediator_re = re.compile(
-        r'window\.__IPLAYER_REDUX_STATE__\s*=\s*({.*?});', re.DOTALL)
-    state_re = re.compile(r'window.__IPLAYER_REDUX_STATE__\s*=\s*({.*?});</script>')
-    account_locals_re = re.compile(r'window.bbcAccount.locals\s*=\s*({.*?});')
+        r"window\.__IPLAYER_REDUX_STATE__\s*=\s*({.*?});", re.DOTALL)
+    state_re = re.compile(r"window.__IPLAYER_REDUX_STATE__\s*=\s*({.*?});</script>")
+    account_locals_re = re.compile(r"window.bbcAccount.locals\s*=\s*({.*?});")
     hash = base64.b64decode(b"N2RmZjc2NzFkMGM2OTdmZWRiMWQ5MDVkOWExMjE3MTk5MzhiOTJiZg==")
-    api_url = "https://open.live.bbc.co.uk/mediaselector/6/select/version/2.0/mediaset/" \
-              "{platform}/vpid/{vpid}/format/json/atk/{vpid_hash}/asn/1/"
+    api_url = (
+        "https://open.live.bbc.co.uk/mediaselector/6/select/version/2.0/mediaset/"
+        + "{platform}/vpid/{vpid}/format/json/atk/{vpid_hash}/asn/1/"
+    )
     platforms = ("pc", "iptv-all")
     session_url = "https://session.bbc.com/session"
     auth_url = "https://account.bbc.com/signin"
 
     mediator_schema = validate.Schema(
         {
-            "versions": [{"id": validate.text}]
+            "versions": [{"id": str}],
         },
         validate.get("versions"), validate.get(0),
-        validate.get("id")
+        validate.get("id"),
     )
     mediaselector_schema = validate.Schema(
-        validate.transform(parse_json),
+        validate.parse_json(),
         {"media": [
             {"connection":
                 validate.all([{
                     validate.optional("href"): validate.url(),
-                    validate.optional("transferFormat"): validate.text
+                    validate.optional("transferFormat"): str,
                 }], validate.filter(lambda c: c.get("href"))),
-                "kind": validate.text}
+                "kind": str},
         ]},
         validate.get("media"),
-        validate.filter(lambda x: x["kind"] == "video")
+        validate.filter(lambda x: x["kind"] == "video"),
     )
-    arguments = PluginArguments(
-        PluginArgument(
-            "username",
-            requires=["password"],
-            metavar="USERNAME",
-            help="The username used to register with bbc.co.uk."
-        ),
-        PluginArgument(
-            "password",
-            sensitive=True,
-            metavar="PASSWORD",
-            help="A bbc.co.uk account password to use with --bbciplayer-username.",
-            prompt="Enter bbc.co.uk account password"
-        ),
-        PluginArgument(
-            "hd",
-            action="store_true",
-            help="""
-            Prefer HD streams over local SD streams, some live programmes may
-            not be broadcast in HD.
-            """
-        ),
-    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.url = urlunparse(urlparse(self.url)._replace(scheme="https"))
 
     @classmethod
     def _hash_vpid(cls, vpid):
@@ -101,8 +110,7 @@ class BBCiPlayer(Plugin):
         # Use pre-fetched page if available
         res = res or self.session.http.get(url)
         m = self.mediator_re.search(res.text)
-        vpid = m and parse_json(m.group(1), schema=self.mediator_schema)
-        return vpid
+        return m and parse_json(m.group(1), schema=self.mediator_schema)
 
     def find_tvip(self, url, master=False):
         log.debug("Looking for {0} tvip on {1}".format("master" if master else "", url))
@@ -126,12 +134,10 @@ class BBCiPlayer(Plugin):
                 for connection in media["connection"]:
                     urls[connection.get("transferFormat")].add(connection["href"])
 
-        for stream_type, urls in urls.items():
-            log.debug(f"{len(urls)} {stream_type} streams")
-            for url in list(urls):
+        for stream_type, urlitems in urls.items():
+            log.debug(f"{len(urlitems)} {stream_type} streams")
+            for url in list(urlitems):
                 try:
-                    if stream_type == "hds":
-                        yield from HDSStream.parse_manifest(self.session, url).items()
                     if stream_type == "hls":
                         yield from HLSStream.parse_variant_playlist(self.session, url).items()
                     if stream_type == "dash":
@@ -156,7 +162,7 @@ class BBCiPlayer(Plugin):
         # make the session request to get the correct cookies
         session_res = self.session.http.get(
             self.session_url,
-            params=dict(ptrt=ptrt_url)
+            params=dict(ptrt=ptrt_url),
         )
 
         if auth_check(session_res):
@@ -169,8 +175,8 @@ class BBCiPlayer(Plugin):
             data=dict(
                 jsEnabled=True,
                 username=self.get_option("username"),
-                password=self.get_option('password'),
-                attempts=0
+                password=self.get_option("password"),
+                attempts=0,
             ),
             headers={"Referer": self.url})
 
@@ -180,11 +186,13 @@ class BBCiPlayer(Plugin):
         if not self.get_option("username"):
             log.error(
                 "BBC iPlayer requires an account you must login using "
-                "--bbciplayer-username and --bbciplayer-password")
+                + "--bbciplayer-username and --bbciplayer-password",
+            )
             return
         log.info(
             "A TV License is required to watch BBC iPlayer streams, see the BBC website for more "
-            "information: https://www.bbc.co.uk/iplayer/help/tvlicence")
+            + "information: https://www.bbc.co.uk/iplayer/help/tvlicence",
+        )
         if not self.login(self.url):
             log.error(
                 "Could not authenticate, check your username and password")
@@ -204,7 +212,7 @@ class BBCiPlayer(Plugin):
         elif channel_name:
             log.debug(f"Loading stream for live channel: {channel_name}")
             if self.get_option("hd"):
-                tvip = self.find_tvip(self.url, master=True) + "_hd"
+                tvip = f"{self.find_tvip(self.url, master=True)}_hd"
                 if tvip:
                     log.debug(f"Trying HD stream {tvip}...")
                     try:
