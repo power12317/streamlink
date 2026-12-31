@@ -243,6 +243,10 @@ class HLSStreamWriter(SegmentedStreamWriter[HLSSegment, Response]):
                 self.reader.pause()
 
     def _write(self, segment: HLSSegment, result: Response, is_map: bool):
+        self._write_to(segment, result, is_map, self.reader.buffer.write)
+
+    def _write_to(self, segment: HLSSegment, result: Response, is_map: bool, write_chunk):
+        """Write a segment to a sink and signal success only after the entire response."""
         if segment.key and segment.key.method != "NONE":
             try:
                 decryptor = self.create_decryptor(segment.key, segment.num)
@@ -259,7 +263,7 @@ class HLSStreamWriter(SegmentedStreamWriter[HLSSegment, Response]):
                 encrypted_chunk = result.content
                 decrypted_chunk = decryptor.decrypt(encrypted_chunk)
                 chunk = unpad(decrypted_chunk, AES.block_size, style="pkcs7")
-                self.reader.buffer.write(chunk)
+                write_chunk(chunk)
             except (ChunkedEncodingError, ContentDecodingError, ConnectionError) as err:
                 log.error(f"Download of segment {segment.num} failed: {err}")
                 return
@@ -270,7 +274,7 @@ class HLSStreamWriter(SegmentedStreamWriter[HLSSegment, Response]):
         else:
             try:
                 for chunk in result.iter_content(self.WRITE_CHUNK_SIZE):
-                    self.reader.buffer.write(chunk)
+                    write_chunk(chunk)
             except (ChunkedEncodingError, ContentDecodingError, ConnectionError) as err:
                 log.error(f"Download of segment {segment.num} failed: {err}")
                 return
@@ -279,6 +283,7 @@ class HLSStreamWriter(SegmentedStreamWriter[HLSSegment, Response]):
             log.debug(f"Segment initialization {segment.num} complete")
         else:
             log.debug(f"Segment {segment.num} complete")
+        return True
 
 
 class HLSStreamWorker(SegmentedStreamWorker[HLSSegment, Response]):

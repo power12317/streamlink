@@ -7,6 +7,7 @@ $region Japan
 
 import hashlib
 import hmac
+import json
 import logging
 import re
 import struct
@@ -14,12 +15,14 @@ import time
 import uuid
 from base64 import urlsafe_b64encode
 from binascii import unhexlify
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from requests import Response
 from requests.adapters import BaseAdapter
 
 from streamlink.exceptions import NoStreamsError
-from streamlink.plugin import Plugin, pluginmatcher
+from streamlink.plugin import Plugin, pluginargument, pluginmatcher
 from streamlink.plugin.api import useragents, validate
 from streamlink.stream.hls import HLSStream, HLSStreamReader, HLSStreamWriter
 from streamlink.utils.crypto import AES
@@ -31,7 +34,40 @@ log = logging.getLogger(__name__)
 
 class AbemaTVHLSStreamWriter(HLSStreamWriter):
     def should_filter_segment(self, segment):
-        return "/tsad/" in segment.uri or super().should_filter_segment(segment)
+        return (not self.stream.include_ads and "/tsad/" in segment.uri) or super().should_filter_segment(segment)
+
+    def _write(self, segment, result, is_map):
+        directory = self.stream.segment_dir
+        if directory is None:
+            return super()._write(segment, result, is_map)
+        if is_map:
+            log.error("ABEMA segment export requires MPEG-TS, not an initialization map")
+            self.close()
+            return
+
+        # The reader gets one JSON line per completed file, in playlist order.
+        # Never expose signed URL parameters or publish partial downloads.
+        dest = directory / f"{segment.num}-{uuid.uuid4().hex}.ts"
+        temp = dest.with_suffix(".part")
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            with temp.open("xb") as output:
+                if not self._write_to(segment, result, is_map, output.write) or not output.tell():
+                    return
+            temp.rename(dest)
+            metadata = {
+                "file": dest.name,
+                "sequence": segment.num,
+                "duration": segment.duration,
+                "discontinuity": segment.discontinuity,
+                "path": urlsplit(segment.uri).path,
+            }
+            self.reader.buffer.write((json.dumps(metadata) + "\n").encode())
+        except OSError as err:
+            log.error(f"Cannot export ABEMA segment: {err}")
+            self.close()
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 class AbemaTVHLSStreamReader(HLSStreamReader):
@@ -40,6 +76,11 @@ class AbemaTVHLSStreamReader(HLSStreamReader):
 
 class AbemaTVHLSStream(HLSStream):
     __reader__ = AbemaTVHLSStreamReader
+
+    def __init__(self, *args, include_ads=False, segment_dir=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.include_ads = include_ads
+        self.segment_dir = Path(segment_dir) if segment_dir else None
 
 
 class AbemaTVLicenseAdapter(BaseAdapter):
@@ -128,6 +169,16 @@ class AbemaTVLicenseAdapter(BaseAdapter):
         channels/.+?/slots/(?P<slots>[^?]+)
     )
 """, re.VERBOSE))
+@pluginargument(
+    "include-ads",
+    action="store_true",
+    help="Keep ABEMA /tsad/ segments. By default they are skipped.",
+)
+@pluginargument(
+    "segment-dir",
+    metavar="DIRECTORY",
+    help="Save ABEMA MPEG-TS segments and output JSON lines instead of media. Use with -O and unbuffered stdout.",
+)
 class AbemaTV(Plugin):
     _CHANNEL = "https://api.abema.io/v1/channels"
 
@@ -262,7 +313,11 @@ class AbemaTV(Plugin):
                                 AbemaTVLicenseAdapter(self.session, deviceid,
                                                       self.usertoken))
 
-        return AbemaTVHLSStream.parse_variant_playlist(self.session, playlisturl)
+        return AbemaTVHLSStream.parse_variant_playlist(
+            self.session, playlisturl,
+            include_ads=self.get_option("include-ads"),
+            segment_dir=self.get_option("segment-dir"),
+        )
 
 
 __plugin__ = AbemaTV
